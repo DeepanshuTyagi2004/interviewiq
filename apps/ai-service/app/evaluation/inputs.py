@@ -18,7 +18,7 @@ Part model
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any, Literal
 
@@ -48,6 +48,7 @@ class VisibleTurn:
     at: str
     cut_off: bool
     item_id: str | None = None      # the part the turn was said in (a thread's turns belong to its parent part)
+    notes: tuple[str, ...] = ()     # what the candidate did on screen during the turn, such as text they highlighted (candidate turns only)
 
 
 def _iso(at: Any) -> str:
@@ -72,6 +73,8 @@ def visible_transcript(turns: list[dict]) -> list[VisibleTurn]:
         speaker = t.get("speaker")
         if speaker not in ("interviewer", "candidate"):
             continue
+        if speaker == "interviewer":
+            _attach_screen_notes(out, t.get("activity"))      # read before the unplayed check: what they did on screen happened either way
         text = t.get("text") or ""
         cut = bool(t.get("interrupted"))
         if speaker == "interviewer":
@@ -89,6 +92,30 @@ def visible_transcript(turns: list[dict]) -> list[VisibleTurn]:
             continue
         out.append(VisibleTurn(int(t["seq"]), speaker, text, _iso(t.get("at")), cut, t.get("item_id")))
     return out
+
+
+def screen_notes(activity: Any) -> list[str]:
+    """What the candidate highlighted or pointed at while they spoke, from the activity digest stored on the interviewer's reply to them.
+    The grader only had their words, so "what does the highlighted part mean?" became "a clarification about the highlighted text"
+    in a report (owner 2026-12-03): the notes let it name the exact text."""
+    if not isinstance(activity, dict):
+        return []
+    notes: list[str] = []
+    for span in activity.get("spans") or []:
+        if isinstance(span, dict) and span.get("kind") == "select" and span.get("text"):
+            notes.append(f"They {span['text']}")
+    for ref in activity.get("refs") or []:
+        if isinstance(ref, dict) and ref.get("phrase") and ref.get("target"):
+            notes.append(f'By "{ref["phrase"]}" they meant {ref["target"]}')
+    return list(dict.fromkeys(notes))
+
+
+def _attach_screen_notes(out: list[VisibleTurn], activity: Any) -> None:
+    notes = screen_notes(activity)
+    last = next((i for i in range(len(out) - 1, -1, -1) if out[i].speaker == "candidate"), None)
+    if notes and last is not None and (last == len(out) - 1):
+        t = out[last]
+        out[last] = replace(t, notes=tuple(dict.fromkeys([*t.notes, *notes])))
 
 
 # ---------------------------------------------------------------- parts

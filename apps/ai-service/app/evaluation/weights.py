@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
-EVAL_WEIGHTS_VERSION = "w1"
-EVAL_VERSION = "eval1"
+# w2 / eval2 (owner 2026-12-03): the scale is 0-10, not 1-10; 0 means nothing at all was shown for the area or question.
+EVAL_WEIGHTS_VERSION = "w2"
+EVAL_VERSION = "eval2"
 
 
 @dataclass(frozen=True)
@@ -18,7 +19,7 @@ class Area:
 
 
 def _bands(b10: str, b78: str, b56: str, b34: str, b12: str) -> str:
-    return f"9-10 {b10} · 7-8 {b78} · 5-6 {b56} · 3-4 {b34} · 1-2 {b12}"
+    return f"9-10 {b10} · 7-8 {b78} · 5-6 {b56} · 3-4 {b34} · 1-2 {b12} · 0 nothing for this area at all (not attempted or not shown)"
 
 
 _COMM = (
@@ -36,7 +37,7 @@ _COMM = (
 _CODE_CORRECTNESS = (
     "10 Logic correct on all examples and edge cases · 8 Examples correct, one edge case wrong · "
     "6-7 Logic correct, syntax slips (cost depends on code standard) · "
-    "4-5 Partly works: main idea right, a key case fails · 2-3 Attempted, wrong approach · 1 Nothing usable"
+    "4-5 Partly works: main idea right, a key case fails · 2-3 Attempted, wrong approach · 1 Code written, nothing usable · 0 No code written"
 )
 
 FAMILIES: dict[str, tuple[Area, ...]] = {

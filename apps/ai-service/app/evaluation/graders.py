@@ -55,7 +55,7 @@ class GradeRoundResult:
 class RecheckOut(BaseModel):
     model_config = ConfigDict(extra="ignore")
     decision: Literal["upheld", "revised"]
-    score: float = Field(ge=1, le=10)
+    score: float = Field(ge=0, le=10)
     explanation: str
 
 
@@ -303,7 +303,7 @@ def _salvage_card(part: PartInput, grade: PartGrade, qid: str) -> QuestionGrade:
         score = round(sum(picked) / len(picked), 1)
         verdict = _band(score)
     else:
-        score, verdict = 1.0, "not_answered"
+        score, verdict = 0.0, "not_answered"
     labels = {a.key: a.label for a in areas_for(part.family)} if part.family in FAMILIES else {}
     weakest = sorted(grade.areas, key=lambda a: a.score)[:2]
     no_code = not ((part.code or {}).get("text") or "").strip()
@@ -329,7 +329,7 @@ def _salvage_card(part: PartInput, grade: PartGrade, qid: str) -> QuestionGrade:
         if verdict == "not_answered":
             gap = "Nothing was answered."
     return QuestionGrade(id=qid, asked=asked, answer_quotes=[Quote(turn_id=t.turn_id, text=_quote_text(t.text)) for t in _attempt_turns(part.turns)],
-                         verdict=verdict, score=min(10.0, max(1.0, score)), strong_answer=strong, gap=gap, topics=topics,
+                         verdict=verdict, score=min(10.0, max(0.0, score)), strong_answer=strong, gap=gap, topics=topics,
                          origin="candidate_led" if qid == "main" else "asked")
 
 
@@ -371,7 +371,7 @@ def salvage_part(grade: PartGrade, errors: list[str], visible: set[int], keys: I
             seen.add(a.key)
             areas.append(a.model_copy(update={"evidence": evidence(a.evidence)}))
     if not areas and keys:
-        # nothing usable per area: every family area gets the mean of the part's question scores (never a silent 1.0)
+        # nothing usable per area: every family area gets the mean of the part's question scores (never a silent 0)
         qs = [q.score for q in grade.questions]
         if not qs:
             raise GradingError("llm_unavailable", "salvage left neither areas nor question scores")
@@ -609,6 +609,27 @@ def zero_no_code(part: PartInput, grade: PartGrade) -> PartGrade:
     return grade.model_copy(update={"areas": areas, "events": events})
 
 
+_UNANSWERED = frozenset({"not_answered", "not_reached"})
+
+
+def settle_unanswered(grade: PartGrade) -> PartGrade:
+    """A question whose merged verdict is not_answered or not_reached scores 0 and quotes nothing. The graders score each run on its own
+    and the merge averages them, so one grader's 'weak attempt' 1-2 survived next to a not_answered majority (live report: "Not answered
+    1.0", quoting a greeting and a clarifying question as the answer). Nothing the candidate said answered it, so no line is shown as one.
+    A not_reached question was never put to the candidate (a planned second problem the round ended before): it also loses the graders'
+    intent and gap ("You were expected to work...", "No answer at all"), which read as a failure the candidate never had a chance at."""
+    if not any(q.verdict in _UNANSWERED for q in grade.questions):
+        return grade
+
+    def settled(q: QuestionGrade) -> QuestionGrade:
+        update: dict[str, Any] = {"score": 0.0, "answer_quotes": []}
+        if q.verdict == "not_reached":
+            update.update(intent="", gap="")
+        return q.model_copy(update=update)
+
+    return grade.model_copy(update={"questions": [settled(q) if q.verdict in _UNANSWERED else q for q in grade.questions]})
+
+
 async def grade_round(chat_a, chat_b, chat_c, parts: list[PartInput], meta: SessionMeta,
                       pastes: dict[str, list[dict]] | None = None, profile: dict | None = None,
                       vocab: list[str] | None = None) -> GradeRoundResult:
@@ -651,7 +672,7 @@ async def grade_round(chat_a, chat_b, chat_c, parts: list[PartInput], meta: Sess
                 cvals = _tiebreak_values(gc)
                 for d in diffs:
                     d["c"] = cvals.get(d["field"])
-        merged = zero_no_code(part, merge_grades(ga, gb, gc))
+        merged = settle_unanswered(zero_no_code(part, merge_grades(ga, gb, gc)))
         mvals = _tiebreak_values(merged)
         for d in diffs:
             if _structural(d):
@@ -783,6 +804,7 @@ def fallback_synthesis(parts: list[PartInput], merged: dict[str, PartGrade], met
                 if all(x.topic != t.topic for x in lst):
                     lst.append(GapTopic(topic=t.topic, why=q.gap or "Needs more practice.", bank_tags=t.bank_tags))
     return Synthesis(summary=" ".join([head, *bits]), strengths=[f"{r[1]}: {r[3]}" if r[3] else r[1] for r in areas if r[2] >= 7.5],
+                     weaknesses=[f"{r[1]}: {r[3]}" if r[3] else r[1] for r in areas if r[2] < 5.0][:3],
                      focus=focus, topic_gaps=[TopicGap(subject=k, topics=v) for k, v in gaps.items()], delivery=[],
                      end_questions=EndQuestions(quality="none", bonus=0.0, note=""), interviewer_note="")
 

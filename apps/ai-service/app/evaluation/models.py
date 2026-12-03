@@ -44,7 +44,7 @@ class QuestionGrade(_M):
     asked: str
     answer_quotes: list[Quote] = Field(default_factory=list)
     verdict: Verdict
-    score: float = Field(ge=1, le=10)
+    score: float = Field(ge=0, le=10)
     strong_answer: str
     gap: str
     topics: list[TopicRef] = Field(default_factory=list)
@@ -58,7 +58,7 @@ class QuestionGrade(_M):
 
 class AreaGrade(_M):
     key: str
-    score: float = Field(ge=1, le=10)
+    score: float = Field(ge=0, le=10)
     # Items are "turn:<id>", "code" or "board".
     evidence: list[str] = Field(default_factory=list)
     reason: str
@@ -139,6 +139,8 @@ class TopicGap(_M):
 
 class Observation(_M):
     text: str
+    # What it should have been: the concrete thing to say or do instead (empty when the observation is a strength).
+    better: str = ""
     examples: list[int] = Field(default_factory=list)
 
 
@@ -151,6 +153,7 @@ class EndQuestions(_M):
 class Synthesis(_M):
     summary: str
     strengths: list[str] = Field(default_factory=list)
+    weaknesses: list[str] = Field(default_factory=list)
     focus: list[FocusItem] = Field(default_factory=list)
     topic_gaps: list[TopicGap] = Field(default_factory=list)
     delivery: list[Observation] = Field(default_factory=list)

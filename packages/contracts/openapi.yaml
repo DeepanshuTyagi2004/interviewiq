@@ -3106,7 +3106,10 @@ components:
               type: array
               items:
                 type: object
-                properties: { text: { type: string }, examples: { type: array, items: { type: integer }, description: Transcript turn ids. } }
+                properties:
+                  text: { type: string }
+                  better: { type: string, description: "What it should have been: the thing to say or do instead. Empty for a strength and on reports graded before it existed." }
+                  examples: { type: array, items: { type: integer }, description: Transcript turn ids. }
             stats:
               type: object
               properties:
@@ -3154,6 +3157,7 @@ components:
                         required: [slug, title]
                         properties: { slug: { type: string }, title: { type: string }, difficulty: { type: string, nullable: true }, retry: { type: boolean } }
         strengths: { type: array, items: { type: string } }
+        weaknesses: { type: array, items: { type: string } }
         summary: { type: string }
         endQuestions:
           type: object

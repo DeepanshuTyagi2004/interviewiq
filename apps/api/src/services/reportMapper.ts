@@ -134,7 +134,7 @@ export function toRoundReport(doc: Doc, session: InterviewSessionRow, extras: Re
     adjustments: objs(doc.adjustments).map((a) => ({ kind: a.kind, label: a.label ?? "", delta: num(a.delta) ?? 0, turnId: a.turn_id ?? null, at: a.at ?? null, note: a.note ?? "" })),
     questions: objs(doc.questions).map(mapQuestion),
     delivery: {
-      observations: objs(delivery.observations).map((o) => ({ text: o.text, examples: turnIds(o.examples) })),
+      observations: objs(delivery.observations).map((o) => ({ text: o.text, better: o.better ?? "", examples: turnIds(o.examples) })),
       stats: { medianAnswerLatencyS: num(stats.median_answer_latency_s), slowStarts: count(stats.slow_starts), fillers: isObject(stats.fillers) ? stats.fillers : {}, longSilences: count(stats.long_silences), selfCorrections: num(stats.self_corrections) },
     },
     conduct: objs(doc.conduct).map(mapEvent),
@@ -144,7 +144,7 @@ export function toRoundReport(doc: Doc, session: InterviewSessionRow, extras: Re
       subject: g.subject,
       topics: objs(g.topics).map((t) => ({ topic: t.topic, why: t.why ?? "", practice: objs(t.practice).map((p) => ({ slug: p.slug, title: p.title, difficulty: p.difficulty ?? null, ...(p.retry === true ? { retry: true } : {}) })) })),
     })),
-    strengths: list(doc.strengths), summary: doc.summary ?? "",
+    strengths: list(doc.strengths), weaknesses: list(doc.weaknesses), summary: doc.summary ?? "",
     ...(endQ ? { endQuestions: { quality: endQ.quality, bonus: num(endQ.bonus) ?? 0, note: endQ.note ?? "" } } : {}),
     transcript: mapTranscript(objs(doc.transcript)),
     disputes: objs(doc.disputes).map(mapDispute),

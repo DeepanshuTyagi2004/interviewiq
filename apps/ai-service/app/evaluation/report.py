@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import gzip
 import json
+import re
 from dataclasses import asdict
 from datetime import datetime, timezone
 from typing import Any
@@ -185,7 +186,7 @@ def _areas(parts: list[PartInput], merged: dict[str, PartGrade], shares: dict[st
                 row["_best"], row["reason"] = w, ag.reason
     out = []
     for key, r in acc.items():
-        out.append({"key": key, "label": r["label"], "weight": round(r["w"] * 100), "score": round(r["ws"] / r["w"], 1) if r["w"] else 1.0,
+        out.append({"key": key, "label": r["label"], "weight": round(r["w"] * 100), "score": round(r["ws"] / r["w"], 1) if r["w"] else 0.0,
                     "reason": r["reason"], "evidence": r["evidence"],
                     "previous_score": (previous or {}).get(key)})
     return sorted(out, key=lambda a: -a["weight"])
@@ -294,11 +295,38 @@ def _abandoned(parts: list[PartInput]) -> list[PartInput]:
     return [p for p in parts if p.swapped and p.ran]
 
 
+# A focus example must be the candidate doing the habit. A greeting or filler, or a clarifying / meta question, shows no habit (live
+# report: "Hello" and "Hi, can you tell me about the highlighted part?" were the examples for three unrelated focus items).
+_FILLER_ONLY = re.compile(r"^\s*(?:(?:hello|hi|hey|hmm+|um+|uh+|okay|ok|yes|yeah|right|sure|thanks|thank you)[\s.,!?]*)+$", re.IGNORECASE)
+_META_QUESTION = re.compile(r"\b(?:repeat|say that again|clarif\w*|rephrase|explain|tell me (?:about|more)|what does .{0,40} mean|highlighted)\b",
+                            re.IGNORECASE)
+
+
+# An item whose habit IS asking ("Ask about constraints before coding", "Clarify the input range early") keeps a clarifying question as its
+# example: there the question is the habit done. An item that only mentions clarifying ("Pair every clarifying question with a plan") does not.
+_ASKING_HABIT = re.compile(r"^\s*(?:ask|clarify|confirm|check)\b", re.IGNORECASE)
+
+
+def _usable_example(quote: str, title: str = "") -> bool:
+    q = quote.strip()
+    if not q or _FILLER_ONLY.match(q):
+        return False
+    return _ASKING_HABIT.match(title) is not None or not (q.rstrip('"”').endswith("?") and _META_QUESTION.search(q))
+
+
 def _focus(synthesis: Synthesis, parts: list[PartInput]) -> list[dict]:
     revisit = [{"title": f"Revisit {p.title}", "why": REVISIT_WHY,
                 "moments": [t.turn_id for t in p.turns if t.speaker == "candidate"]} for p in _abandoned(parts)]
-    return revisit + [{"title": f.title, "why": f.why, "example_quote": f.example_quote, "example_note": f.example_note, "moments": f.turn_ids}
-                      for f in synthesis.focus]
+    out, used = [], set()
+    for f in synthesis.focus:
+        quote = f.example_quote.strip()
+        key = re.sub(r"\W+", " ", quote).strip().lower()
+        if not _usable_example(quote, f.title) or key in used:
+            quote = ""                 # the card then says no line shows it and shows the transcript around the cited turn
+        else:
+            used.add(key)
+        out.append({"title": f.title, "why": f.why, "example_quote": quote, "example_note": f.example_note, "moments": f.turn_ids})
+    return revisit + out
 
 
 def problem_bank_tags(p: PartInput, vocab: list[str] | None) -> list[str] | None:
@@ -412,7 +440,8 @@ def inherit_bank_tags(gaps: list[TopicGap], parts: list[PartInput], merged: dict
             t.bank_tags = pick(tags) if tags else None
 
 
-_WEAK = ("partly", "wrong", "not_answered", "not_reached")
+# not_reached is not weak: the question was never put to the candidate, so its topics are no gap they showed (as graders._WEAK_VERDICTS).
+_WEAK = ("partly", "wrong", "not_answered")
 
 
 def weak_question_gaps(parts: list[PartInput], merged: dict[str, PartGrade]) -> list[TopicGap]:
@@ -507,7 +536,7 @@ def build_report(meta: SessionMeta, parts: list[PartInput], merged: dict[str, Pa
         "integrity": _integrity(run, adjustments, reason, visible),
         "focus": _focus(synthesis, parts),
         "topic_gaps": gaps,
-        "strengths": list(synthesis.strengths), "summary": synthesis.summary,
+        "strengths": list(synthesis.strengths), "weaknesses": list(synthesis.weaknesses), "summary": synthesis.summary,
         "end_questions": synthesis.end_questions.model_dump(),
         "transcript": _transcript(visible, _markers(visible, merged, run, hint_turns or [])),
         "disputes": list(disputes or []),

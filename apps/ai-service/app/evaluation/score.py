@@ -58,7 +58,7 @@ class PartScore:
     part_id: str
     family: str
     share: float
-    areas: dict[str, float]  # 1-10 score keyed by area key of the family
+    areas: dict[str, float]  # 0-10 score keyed by area key of the family
     must_have_met: bool
     bonus: bool = False      # a bonus problem: no base share and no must-have; a solved one counts only through its +0.3 adjustment
     swapped: bool = False    # the candidate asked to switch away from this problem: it keeps its share but is never the main part
@@ -206,7 +206,7 @@ def _part_score(p: PartScore) -> float:
     present = [(a.weight, p.areas[a.key]) for a in areas if a.key in p.areas]
     total_w = sum(w for w, _ in present)
     if total_w <= 0:
-        return 1.0
+        return 0.0
     return sum(w * s for w, s in present) / total_w
 
 
@@ -257,7 +257,7 @@ def compute(parts: list[PartScore], adjustments: list[Adjustment], pass_mark: fl
     weighted = [(i, p) for i, p in enumerate(parts) if p.share > 0 and not p.bonus]
     total_share = sum(p.share for _, p in weighted)
     shares = {i: (p.share / total_share if total_share > 0 else 0.0) for i, p in weighted}
-    base = sum(shares[i] * _part_score(p) for i, p in weighted) if weighted else 1.0
+    base = sum(shares[i] * _part_score(p) for i, p in weighted) if weighted else 0.0
 
     bonus_total = min(sum(a.delta for a in adjustments if a.delta > 0), BONUS_CAP)
     penalty_total = sum(a.delta for a in adjustments if a.delta < 0)
@@ -271,7 +271,7 @@ def compute(parts: list[PartScore], adjustments: list[Adjustment], pass_mark: fl
             capped = cap_value
             cap_note = f"Capped at {cap_value:.1f}: {MUST_HAVE[main_family]}"
 
-    score = min(10.0, max(1.0, _round1(capped)))
+    score = min(10.0, max(0.0, _round1(capped)))
     verdict = verdict_for(score, pass_mark)
     if auto_fail:
         outcome: Outcome = "auto_fail"

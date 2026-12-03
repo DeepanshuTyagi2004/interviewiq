@@ -19,6 +19,12 @@ export function DeliverySection({ report }: { report: RoundReport }) {
             return (
               <li key={i} className="border-t border-line px-5 py-4">
                 <p className="m-0 max-w-[68ch] text-[14px] leading-[1.6]">{o.text}</p>
+                {o.better ? (
+                  <p className="m-0 mt-2 max-w-[68ch] text-[13.5px] leading-[1.6]">
+                    <span className="text-ink-3">What it should be: </span>
+                    {o.better}
+                  </p>
+                ) : null}
                 {turns.length > 0 ? (
                   <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
                     <span className="mr-1 text-[12.5px] text-ink-3">Examples</span>

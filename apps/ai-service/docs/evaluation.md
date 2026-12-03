@@ -10,7 +10,7 @@ partial credit is given. The grading model and budget (`EVALUATION_MODEL`) and t
 ## What it does
 
 After a live round ends, the API starts an evaluation run here. The run grades each part of the round with an LLM, then plain code
-computes the 1-10 score, the verdict and the outcome. The LLM grades; code validates and does all arithmetic. The result is a report
+computes the 0-10 score (0 = nothing shown; 1-10 before eval2, 2026-12-03), the verdict and the outcome. The LLM grades; code validates and does all arithmetic. The result is a report
 document stored as the session's next version (`round_evaluations` in this service's MongoDB database; runs in a run collection with a
 TTL of `EVALUATION_RUN_RETENTION_DAYS`).
 
@@ -76,7 +76,7 @@ the other's grade stands alone; if the tiebreak C fails, A and B merge without i
 in the run's disagreements (`grader:A_failed`, `grader:B_failed`, `tiebreak:failed`).
 A synthesis that cannot be produced (no parse, model unavailable) is built in code (`graders.fallback_synthesis`): a summary from the
 score, verdict, pass mark and the weakest and strongest areas, up to three focus items citing the answer-quote turns of the lowest
-questions and areas, topic gaps from questions at `partly` or worse, strengths from areas of 7.5 or more, no delivery notes, no
+questions and areas, topic gaps from questions at `partly` or worse, strengths from areas of 7.5 or more, weaknesses from areas under 5 (at most 3), no delivery notes, no
 end-question bonus. The run records `synthesis_fallback: true`. A synthesis whose focus items cite no visible turn only loses those items.
 
 ## Code standard and hand-trace
@@ -136,8 +136,8 @@ The OpenRouter key and base URL are shared with the interviewer. API-side settin
 
 | What | File | Version |
 |---|---|---|
-| Skill areas, area weights, practical flag, band anchors per round-type family; must-have cap notes (`MUST_HAVE`) and grader rules (`MUST_HAVE_RULE`) | `app/evaluation/weights.py` | `EVAL_WEIGHTS_VERSION = "w1"` |
-| Pipeline version (stored on every report) | `app/evaluation/weights.py` | `EVAL_VERSION = "eval1"` |
+| Skill areas, area weights, practical flag, band anchors per round-type family; must-have cap notes (`MUST_HAVE`) and grader rules (`MUST_HAVE_RULE`) | `app/evaluation/weights.py` | `EVAL_WEIGHTS_VERSION = "w2"` |
+| Pipeline version (stored on every report) | `app/evaluation/weights.py` | `EVAL_VERSION = "eval2"` |
 | `TIEBREAK_GAP` 1.5, `BONUS_CAP` 0.5, `HINT_PROBLEM_FLOOR` -0.8, hint steps (-0.1, -0.25, then -0.5), adjustment deltas, verdict bands, must-have cap (pass mark - 0.5), unscorable threshold (40%) | `app/evaluation/score.py` | covered by `EVAL_VERSION` |
 | Grader prompts (DRAFT) | `app/evaluation/prompts.py` | covered by `EVAL_VERSION` |
 | Pass marks, retake cooldown, readiness mapping | API: `apps/api/src/domain/evaluation.ts` | see the API doc |
@@ -146,7 +146,7 @@ Families: dsa, system-design, lld, behavioural (Amazon's company-values area is 
 online-assessment, knowledge. Change a weight or constant, bump the matching version, and old reports stay replayable because each
 carries its `weights_version` and `eval_version`.
 
-### Adjustments (additive to the 1-10 score)
+### Adjustments (additive to the 0-10 score)
 
 Hints per problem: -0.1, -0.25, then -0.5 each, floor -0.8 per problem (the line's note names the problem title). Bug the interviewer pointed out -0.1 (max 3); own bug found
 and fixed +0.1 (max 2). Change request -1.0, again -0.5; problem changed for the candidate -1.0. Beyond level +0.2, bonus problem

@@ -327,7 +327,7 @@ async def _pipeline(run_id: str, req: EvaluationRunRequest, settings: Settings) 
 
 def _shift_part(g: PartGrade, delta: float) -> None:
     for a in g.areas:
-        a.score = round(min(10.0, max(1.0, a.score + delta)), 1)
+        a.score = round(min(10.0, max(0.0, a.score + delta)), 1)
 
 
 async def _dispute_pipeline(run_id: str, req: EvaluationRunRequest, settings: Settings) -> dict:

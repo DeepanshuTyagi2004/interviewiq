@@ -26,7 +26,9 @@ export function QuestionCard({ report, question, index, sessionId }: { report: R
   const problem = question.title?.trim();
   const asked = question.asked?.trim();
   const title = asked || problem || "";
-  const scenario = question.origin === "candidate_led";
+  // Never put to the candidate (a planned problem the round ended before): no score, intent, gap or dispute, only what it would have taken.
+  const notReached = question.verdict === "not_reached";
+  const selfLed = question.origin === "candidate_led" && !notReached;
   const resume = question.resumeConsistency ? RESUME_LABEL[question.resumeConsistency] : undefined;
   const good = question.verdict === "correct" || question.verdict === "mostly";
   return (
@@ -36,11 +38,15 @@ export function QuestionCard({ report, question, index, sessionId }: { report: R
           <span className="mr-2.5 font-mono text-[12px] text-ink-3">Q{index + 1}</span>
           {title}
           {asked && problem && problem !== asked ? <span className="ml-2.5 text-[12.5px] text-ink-3">{problem}</span> : null}
-          {scenario ? <span className="ml-2.5 align-middle"><Chip tone="default">Scenario</Chip></span> : null}
+          {selfLed ? (
+            <span className="ml-2.5 align-middle" title="You worked this on your own; the interviewer didn't ask it as a question">
+              <Chip tone="default">Self-led</Chip>
+            </span>
+          ) : null}
         </h3>
         <div className="flex flex-wrap items-center gap-2">
           <Chip tone={good ? "ink" : "outline"}>{VERDICT_LABEL[question.verdict] ?? question.verdict}</Chip>
-          {question.score != null ? <span className="font-mono text-[13px] tabular-nums">{formatScore(question.score)}</span> : null}
+          {question.score != null && !notReached ? <span className="font-mono text-[13px] tabular-nums">{formatScore(question.score)}</span> : null}
           {resume ? (
             <span title={question.resumeNote ?? undefined}>
               <Chip tone="default">{resume}</Chip>
@@ -49,9 +55,13 @@ export function QuestionCard({ report, question, index, sessionId }: { report: R
         </div>
       </div>
 
-      {scenario && question.intent ? <p className="m-0 mt-2 max-w-[68ch] text-[13.5px] leading-[1.6] text-ink-2">{question.intent}</p> : null}
+      {selfLed && question.intent ? <p className="m-0 mt-2 max-w-[68ch] text-[13.5px] leading-[1.6] text-ink-2">{question.intent}</p> : null}
 
-      {question.answerQuotes.length > 0 ? (
+      {notReached ? (
+        <p className="m-0 mt-2 max-w-[68ch] text-[13.5px] leading-[1.6] text-ink-2">The round ended before you reached this, so it was never asked.</p>
+      ) : question.answerQuotes.length === 0 ? (
+        <p className="m-0 mt-3 max-w-[68ch] text-[13.5px] leading-[1.6] text-ink-2">Nothing you said answered this question.</p>
+      ) : (
         <div className="mt-3">
           <p className="m-0 text-[12.5px] text-ink-3">You said</p>
           <ul className="m-0 mt-1.5 list-none space-y-2 p-0">
@@ -63,7 +73,7 @@ export function QuestionCard({ report, question, index, sessionId }: { report: R
             ))}
           </ul>
         </div>
-      ) : null}
+      )}
 
       {question.strongAnswer ? (
         <p className="m-0 mt-4 max-w-[68ch] text-[13.5px] leading-[1.6]">
@@ -71,7 +81,7 @@ export function QuestionCard({ report, question, index, sessionId }: { report: R
           {question.strongAnswer}
         </p>
       ) : null}
-      {question.gap ? (
+      {question.gap && !notReached ? (
         <p className="m-0 mt-2 max-w-[68ch] text-[13.5px] leading-[1.6]">
           <span className="text-ink-3">What was missing: </span>
           {question.gap}
@@ -92,9 +102,11 @@ export function QuestionCard({ report, question, index, sessionId }: { report: R
       {question.code && question.code.text ? <CodeAnswer code={question.code} /> : null}
       {question.board ? <BoardAnswer board={question.board} /> : null}
 
-      <div className="mt-4">
-        <DisputeControl report={report} sessionId={sessionId} targetType="question" targetId={question.id} targetLabel={title} />
-      </div>
+      {notReached ? null : (
+        <div className="mt-4">
+          <DisputeControl report={report} sessionId={sessionId} targetType="question" targetId={question.id} targetLabel={title} />
+        </div>
+      )}
     </li>
   );
 }

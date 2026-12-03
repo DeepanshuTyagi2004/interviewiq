@@ -2653,6 +2653,8 @@ export interface components {
             delivery?: {
                 observations?: {
                     text?: string;
+                    /** @description What it should have been: the thing to say or do instead. Empty for a strength and on reports graded before it existed. */
+                    better?: string;
                     /** @description Transcript turn ids. */
                     examples?: number[];
                 }[];
@@ -2694,6 +2696,7 @@ export interface components {
                 }[];
             }[];
             strengths?: string[];
+            weaknesses?: string[];
             summary?: string;
             endQuestions?: {
                 /** @enum {string} */
