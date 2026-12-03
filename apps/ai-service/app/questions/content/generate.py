@@ -46,7 +46,7 @@ def build_content_llm_client(settings: Settings, *, grounded: bool = False):
     return ResearchLLMClient(settings, deadline_seconds=settings.question_content_deadline_seconds,
                              groq_stage_seconds=settings.question_content_groq_stage_seconds,
                              max_output_tokens=(settings.question_content_grounded_max_output_tokens if grounded
-                                                else settings.question_content_max_output_tokens))
+                                                else settings.question_content_max_output_tokens), tier="smart")
 
 
 def _union(a: list[str], b: list[str]) -> list[str]:

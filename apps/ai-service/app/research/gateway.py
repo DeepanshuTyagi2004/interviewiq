@@ -64,6 +64,12 @@ def _routing_identity(settings: Settings) -> dict:
     """Construct from configuration so replay (which has no live client) hashes identically. A configured
     Gemini key answers first, so it leads the identity; without it every identity is unchanged."""
     base = _chain_identity(settings)
+    if (getattr(settings, "openrouter_api_key", "") or "").strip():
+        # OpenRouter answers first and Gemini is skipped (ResearchLLMClient, tier "fast" for research).
+        openrouter = {"provider": "openrouter", "model": settings.llm_fast_model,
+                      "fallback_models": list(settings.llm_fallback_models),
+                      "base_url": _endpoint_identity(settings.openrouter_base_url)}
+        return {"primary": openrouter, "fallback_route": base}
     if getattr(settings, "gemini_api_keys", None):
         gemini = {"provider": "gemini", "model": settings.gemini_model,
                   "base_url": _endpoint_identity(settings.gemini_base_url)}

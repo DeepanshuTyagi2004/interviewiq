@@ -550,8 +550,8 @@ def _success_doc(combo, final, raw_experiences, sources, settings, status, dispo
         "generation_status": status.value,
         "models": {
             "search": f"exa-{settings.exa_type}",
-            "extract": settings.llm_model,
-            "aggregate": settings.llm_model,
+            "extract": settings.llm_fast_model if settings.openrouter_api_key.strip() else settings.llm_model,
+            "aggregate": settings.llm_fast_model if settings.openrouter_api_key.strip() else settings.llm_model,
         },
     }
 

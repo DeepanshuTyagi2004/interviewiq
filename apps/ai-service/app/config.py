@@ -75,8 +75,10 @@ class Settings(BaseSettings):
     # One or more Google AI Studio (Gemini API) keys, comma-separated. Same model on each, so the
     # rate limits match — the client round-robins across them and rotates off any that 429s, giving
     # ~N×RPM. A single key is just a one-element list (back-compatible).
-    llm_api_keys: Annotated[list[str], NoDecode] = Field(..., alias="LLM_API_KEY")
-    llm_model: str = Field(..., alias="LLM_MODEL_NAME")          # exact AI Studio id, e.g. gemma-3-27b-it
+    # Optional since OpenRouter became the main provider (2026-12-02): with OPENROUTER_API_KEY set these are
+    # only a fallback, and the service starts without them.
+    llm_api_keys: Annotated[list[str], NoDecode] = Field(default_factory=list, alias="LLM_API_KEY")
+    llm_model: str = Field("", alias="LLM_MODEL_NAME")          # exact AI Studio id, e.g. gemma-3-27b-it
 
     @field_validator("llm_api_keys", mode="before")
     @classmethod
@@ -184,6 +186,23 @@ class Settings(BaseSettings):
     deepgram_api_key: str = Field("", alias="DEEPGRAM_API_KEY")
     openrouter_api_key: str = Field("", alias="OPENROUTER_API_KEY")
     openrouter_base_url: str = Field("https://openrouter.ai/api/v1", alias="OPENROUTER_BASE_URL")
+    # OpenRouter for every non-live LLM call (decided 2026-12-02): with OPENROUTER_API_KEY set, resume and LinkedIn
+    # parsing, research, briefs, question content, profile scoring and blueprints go to OpenRouter first, by tier.
+    # Fast = cheap, high-volume extraction; smart = reasoning-heavy work (blueprints, answer keys, scoring, content).
+    # OpenRouter tries LLM_FALLBACK_MODELS in order when the tier model errors or is down. Gemini is skipped
+    # while OpenRouter is configured; Groq, Cloudflare and LLM_* stay as fallbacks only if their keys are set.
+    llm_fast_model: str = Field("deepseek/deepseek-v4.1-flash-1017", alias="LLM_FAST_MODEL", min_length=1)
+    llm_smart_model: str = Field("anthropic/claude-haiku-5.5", alias="LLM_SMART_MODEL", min_length=1)
+    llm_fallback_models: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: ["openai/gpt-6-luna"], alias="LLM_FALLBACK_MODELS",
+    )
+    openrouter_timeout_seconds: float = Field(90.0, alias="OPENROUTER_TIMEOUT_SECONDS", gt=0, allow_inf_nan=False)
+
+    @field_validator("llm_fallback_models", mode="before")
+    @classmethod
+    def _split_fallback_models(cls, v):
+        values = v.split(",") if isinstance(v, str) else (v or [])
+        return list(dict.fromkeys(value.strip() for value in values if value.strip()))
     # OpenRouter Decisions API (TypeSafe Jev classifier) behind the decision gates. Mode: off | shadow (log only) | on (may skip the LLM).
     decisions_model: str = Field("typesafe/jev-1.14", alias="DECISIONS_MODEL")
     decisions_url: str = Field("https://openrouter.ai/api/alpha/decisions", alias="DECISIONS_URL")

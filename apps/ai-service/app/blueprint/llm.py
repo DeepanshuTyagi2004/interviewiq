@@ -28,7 +28,7 @@ def build_blueprint_llm(settings: Settings):
 
     return ResearchLLMClient(settings, deadline_seconds=settings.blueprint_deadline_seconds,
                              groq_stage_seconds=settings.blueprint_groq_stage_seconds,
-                             max_output_tokens=settings.blueprint_max_output_tokens)
+                             max_output_tokens=settings.blueprint_max_output_tokens, tier="smart")
 
 
 def _is_quota(exc: Exception) -> bool:

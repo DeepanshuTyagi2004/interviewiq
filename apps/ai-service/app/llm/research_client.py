@@ -1,4 +1,5 @@
-"""Deadline-bounded routing: Gemini (when GEMINI_API_KEY is set) -> Groq models -> Cloudflare -> Google.
+"""Deadline-bounded routing: OpenRouter (when OPENROUTER_API_KEY is set; Gemini is then skipped) or Gemini (when
+GEMINI_API_KEY is set) -> Groq models -> Cloudflare -> Google.
 
 Quota reservations and circuits persist across calls on the shared research client.
 Provider order and the legacy LLMClient's other workflows are unchanged.
@@ -15,6 +16,7 @@ from app.config import Settings
 from app.llm.cloudflare_client import CloudflareLLMClient
 from app.llm.client import LLMClient, LLMError, LLMResult, extract_thought
 from app.llm.gemini_client import GeminiClient
+from app.llm.openrouter_client import OpenRouterClient
 from app.llm.research_google import ResearchGoogleClient, decode_response, event, finish_reason
 from app.llm.research_quota import QuotaLedger, Reservation, retry_seconds
 
@@ -32,17 +34,22 @@ class ResearchLLMClient(LLMClient):
 
     def __init__(self, settings: Settings, *, deadline_seconds: float | None = None,
                  groq_stage_seconds: float | None = None, max_output_tokens: int | None = None,
-                 gemini_stage_fraction: float = 0.6):
+                 gemini_stage_fraction: float = 0.6, tier: str = "fast"):
         keys = list(dict.fromkeys(k.strip() for k in settings.groq_api_keys if k.strip()))
         models = list(dict.fromkeys(model.strip() for model in
                                    [settings.groq_model, *settings.groq_fallback_models] if model.strip()))
         cloudflare_enabled = bool(settings.cloudflare_api_token.strip() and settings.cloudflare_account_id.strip())
         gemini_keys = [k for k in (getattr(settings, "gemini_api_keys", None) or []) if k.strip()]
-        if not keys and not settings.llm_api_keys and not cloudflare_enabled and not gemini_keys:
-            raise LLMError("No research LLM keys configured (GEMINI_API_KEY, GROQ_API_KEY, Cloudflare or LLM_API_KEY).")
-        # A paid Gemini key answers first; the free-tier chain below is its fallback.
+        openrouter = bool((getattr(settings, "openrouter_api_key", "") or "").strip())
+        if not keys and not settings.llm_api_keys and not cloudflare_enabled and not gemini_keys and not openrouter:
+            raise LLMError("No LLM keys configured (OPENROUTER_API_KEY, GEMINI_API_KEY, GROQ_API_KEY, Cloudflare "
+                           "or LLM_API_KEY).")
+        # OpenRouter (the tier's model) answers first when configured and replaces Gemini; otherwise a paid Gemini
+        # key answers first. The free-tier chain below is the fallback either way.
+        self._openrouter = OpenRouterClient(settings, tier=tier, max_output_tokens=max_output_tokens
+                                            or settings.research_max_output_tokens) if openrouter else None
         self._gemini = GeminiClient(settings, max_output_tokens=max_output_tokens or settings.research_max_output_tokens) \
-            if gemini_keys else None
+            if gemini_keys and not openrouter else None
         self._groq_clients = [LLMClient(
             base_url=settings.groq_base_url, api_keys=keys, model=model,
             timeout_seconds=settings.groq_timeout_seconds, provider="groq",
@@ -52,7 +59,9 @@ class ResearchLLMClient(LLMClient):
         self._fallback = ResearchGoogleClient(settings) if settings.llm_api_keys else None
         self._quarantined: set[int] = set()
         self._deadline = deadline_seconds or settings.research_llm_deadline_seconds
-        self._gemini_fraction = gemini_stage_fraction
+        # Nothing to fall back to: the first stage may use the whole deadline.
+        has_fallback = bool(self._groq_clients or self._cloudflare or self._fallback)
+        self._gemini_fraction = gemini_stage_fraction if has_fallback else 1.0
         self._groq_stage_seconds = groq_stage_seconds or min(25.0, settings.research_groq_stage_seconds)
         self._max_tokens = max_output_tokens or settings.research_max_output_tokens
         self._bytes_per_token = getattr(settings, "groq_bytes_per_token", 3.0) or 3.0
@@ -67,7 +76,8 @@ class ResearchLLMClient(LLMClient):
         policy = "groq-cloudflare-google-v1" if self._cloudflare else "groq-first-v1"
         return {
             # Without Gemini the identity is unchanged, so existing research caches and fixtures still match.
-            "policy": f"gemini-{policy}" if self._gemini else policy,
+            "policy": f"openrouter-{policy}" if self._openrouter else f"gemini-{policy}" if self._gemini else policy,
+            **({"openrouter": self._openrouter.routing_identity} if self._openrouter else {}),
             **({"gemini": self._gemini.routing_identity} if self._gemini else {}),
             "primary": {**self._primary.routing_identity,
                         "models": [client._model for client in self._groq_clients]} if self._primary else None,
@@ -77,7 +87,9 @@ class ResearchLLMClient(LLMClient):
 
     async def aclose(self) -> None:
         try:
-            await asyncio.gather(*(client.aclose() for client in [*self._groq_clients, *([self._gemini] if self._gemini else [])]))
+            await asyncio.gather(*(client.aclose() for client in [
+                *self._groq_clients, *([self._gemini] if self._gemini else []),
+                *([self._openrouter] if self._openrouter else [])]))
         finally:
             try:
                 if self._cloudflare is not None:
@@ -217,17 +229,19 @@ class ResearchLLMClient(LLMClient):
         call = _Call()
         try:
             async with asyncio.timeout(self._deadline):
-                if self._gemini is not None:
+                first = self._openrouter or self._gemini
+                if first is not None:
+                    name = "openrouter" if first is self._openrouter else "gemini"
                     # Only a share of the caller's deadline, so the fallback chain still has time to answer.
                     try:
                         async with asyncio.timeout(self._deadline * self._gemini_fraction):
-                            result = await self._gemini.complete_full(system, user, label=label)
+                            result = await first.complete_full(system, user, label=label)
                     except TimeoutError:
-                        call.failures.append("gemini:stage_deadline")
-                        event("gemini", self._gemini._model, "skipped", None, call.attempts, "stage_deadline")
+                        call.failures.append(f"{name}:stage_deadline")
+                        event(name, first._model, "skipped", None, call.attempts, "stage_deadline")
                     except LLMError as exc:
                         call.attempts += exc.attempts
-                        call.failures.append(f"gemini:{getattr(exc, 'reason', 'unavailable')}")
+                        call.failures.append(f"{name}:{getattr(exc, 'reason', 'unavailable')}")
                     else:
                         return replace(result, latency_ms=int((time.monotonic() - started) * 1000))
                 try:

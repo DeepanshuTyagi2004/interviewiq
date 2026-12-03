@@ -139,6 +139,9 @@ class LLMResult:
 
 
 class LLMClient:
+    # Statuses that no retry or key rotation can fix (bad model id, no credit, bad key): fail at once.
+    _FATAL_STATUSES: frozenset[int] = frozenset()
+
     def __init__(self, *, base_url: str, api_keys: list[str], model: str, timeout_seconds: float,
                   provider: str | None = None):
         if not api_keys:
@@ -181,6 +184,10 @@ class LLMClient:
     async def aclose(self) -> None:
         await self._client.aclose()
 
+    def _extra_payload(self) -> dict:
+        """Provider-specific request fields merged into every chat call (none for a plain endpoint)."""
+        return {}
+
     @property
     def routing_identity(self) -> dict:
         """Stable, nonsecret model identity for research cache and trace integration."""
@@ -221,6 +228,7 @@ class LLMClient:
             # Intentionally NOT using response_format=json_object: strict JSON mode is brittle across
             # providers (400s on a thinking preamble, silently dropping sparse sources). We let the
             # model answer freely and salvage the object with parse_json (fences / preamble / commas).
+            **self._extra_payload(),
         }
         # ANY failure (transport, 429, or any other non-200) is treated the same: log its category,
         # cool the current key, and rotate to the next one. Rotation is the intended path, not a
@@ -297,6 +305,11 @@ class LLMClient:
                 else:
                     last_error = f"HTTP {resp.status_code}"
                     cool_for = _TRANSPORT_BACKOFF_SECONDS
+                    if resp.status_code in self._FATAL_STATUSES:
+                        logger.warning("[llm] %s — %s from %s; not retrying", label, last_error, self._provider)
+                        err = LLMError(f"LLM failed ({self._model}). Last error: {last_error}", attempts=attempt)
+                        err.reason = f"http_{resp.status_code}"
+                        raise err
 
             logger.warning("[llm] %s — key #%d failed: %s; payload=%dch; cooling %.0fs, rotating to next key",
                            label, key_i, last_error, len(system) + len(user), cool_for)
@@ -318,9 +331,21 @@ class LLMClient:
         logger.info("[llm] %s — retrying now", label)
 
 
-def build_llm_client(settings: Settings, *, model: str | None = None) -> LLMClient:
-    """Build a client bound to a specific model. `model` overrides settings.llm_model — used by
-    résumé parsing (RESUME_LLM_MODEL) so it can run on a different Gemini Flash than briefs."""
+def build_task_llm_client(settings: Settings, tier: str, *, max_output_tokens: int | None = None) -> LLMClient | None:
+    """An OpenRouter client on the tier's model ("fast" or "smart"), or None when OPENROUTER_API_KEY is unset."""
+    if not settings.openrouter_api_key.strip():
+        return None
+    from app.llm.openrouter_client import OpenRouterClient
+
+    return OpenRouterClient(settings, tier=tier, max_output_tokens=max_output_tokens)
+
+
+def build_llm_client(settings: Settings, *, model: str | None = None, tier: str = "fast") -> LLMClient:
+    """OpenRouter on the tier's model when OPENROUTER_API_KEY is set; otherwise the legacy LLM_* endpoint, where
+    `model` overrides settings.llm_model (RESUME_LLM_MODEL for LinkedIn import). `model` is ignored on OpenRouter."""
+    routed = build_task_llm_client(settings, tier)
+    if routed is not None:
+        return routed
     return LLMClient(
         base_url=settings.llm_base_url,
         api_keys=settings.llm_api_keys,
@@ -330,29 +355,36 @@ def build_llm_client(settings: Settings, *, model: str | None = None) -> LLMClie
 
 
 def build_research_llm_client(settings: Settings) -> LLMClient:
-    """Research-only Groq-first routing; other build_llm_client callers retain their provider."""
+    """Research: OpenRouter fast tier first when configured, then Groq -> Cloudflare -> Google."""
     from app.llm.research_client import ResearchLLMClient
 
-    return ResearchLLMClient(settings)
+    return ResearchLLMClient(settings, tier="fast")
 
 
 def build_profile_scoring_llm_client(settings: Settings, *, max_output_tokens: int | None = None) -> LLMClient:
-    """Profile scoring: Groq first (GROQ_MODEL_NAME, then GROQ_FALLBACK_MODELS), then Cloudflare,
-    then Google, with profile-scoring limits so one assessment answers in seconds, not minutes."""
+    """Profile scoring: OpenRouter smart tier first when configured, then Groq (GROQ_MODEL_NAME, then
+    GROQ_FALLBACK_MODELS), Cloudflare and Google, with profile-scoring limits so one assessment answers in seconds."""
     from app.llm.research_client import ResearchLLMClient
 
     return ResearchLLMClient(settings, deadline_seconds=settings.profile_scoring_llm_deadline_seconds,
                              groq_stage_seconds=settings.profile_scoring_groq_stage_seconds,
                              max_output_tokens=max_output_tokens or settings.profile_scoring_max_output_tokens,
-                             gemini_stage_fraction=settings.profile_scoring_gemini_stage_fraction)
+                             gemini_stage_fraction=settings.profile_scoring_gemini_stage_fraction, tier="smart")
 
 
 def build_resume_llm_client(settings: Settings) -> LLMClient:
-    """Résumé parsing: the configured résumé model first (bounded to RESUME_PRIMARY_STAGE_SECONDS), then the
-    Gemini → Groq → Cloudflare → Google chain, so one provider timing out or erroring no longer fails the parse."""
+    """Résumé parsing. With OPENROUTER_API_KEY: the fast tier first, then any configured Groq -> Cloudflare -> Google
+    fallback. Without it: the configured résumé model first (bounded to RESUME_PRIMARY_STAGE_SECONDS), then the
+    Gemini -> Groq -> Cloudflare -> Google chain, so one provider timing out or erroring does not fail the parse."""
     from app.llm.chain import FallbackLLMClient
     from app.llm.research_client import ResearchLLMClient
 
+    if settings.openrouter_api_key.strip():
+        return ResearchLLMClient(settings, deadline_seconds=settings.resume_fallback_deadline_seconds
+                                 + settings.resume_primary_stage_seconds,
+                                 groq_stage_seconds=min(25.0, settings.resume_fallback_deadline_seconds * 0.5),
+                                 max_output_tokens=settings.resume_fallback_max_output_tokens,
+                                 gemini_stage_fraction=0.6, tier="fast")
     try:
         primary = build_llm_client(settings, model=settings.resume_llm_model or None)
     except LLMError:

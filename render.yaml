@@ -93,6 +93,14 @@ services:
         value: "true"
       - key: EXA_API_KEY
         sync: false
+      # Every non-live LLM call goes to OpenRouter (OPENROUTER_API_KEY below) by tier. GEMINI/GROQ/LLM_* are optional
+      # fallbacks: leave them unset to use OpenRouter only.
+      - key: LLM_FAST_MODEL
+        value: deepseek/deepseek-v4.1-flash-1017
+      - key: LLM_SMART_MODEL
+        value: anthropic/claude-haiku-5.5
+      - key: LLM_FALLBACK_MODELS
+        value: openai/gpt-6-luna
       - key: GEMINI_API_KEY
         sync: false
       - key: GROQ_API_KEY

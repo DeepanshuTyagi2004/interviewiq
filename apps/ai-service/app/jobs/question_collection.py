@@ -37,7 +37,8 @@ def build_llm_client(settings: Settings):
     from app.llm.research_client import ResearchLLMClient
 
     return ResearchLLMClient(settings, deadline_seconds=settings.question_content_deadline_seconds,
-                             groq_stage_seconds=settings.question_content_groq_stage_seconds, max_output_tokens=1024)
+                             groq_stage_seconds=settings.question_content_groq_stage_seconds, max_output_tokens=1024,
+                             tier="fast")
 
 
 async def _store(rec: QuestionRecord, settings: Settings, stamp: str) -> None:

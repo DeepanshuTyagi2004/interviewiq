@@ -18,6 +18,7 @@ def secrets_from_settings(settings: Any) -> dict[str, str]:
         "EXA_API_KEY": settings.exa_api_key,
         "INTERNAL_API_KEY": settings.internal_api_key,
         "CLOUDFLARE_API_TOKEN": getattr(settings, "cloudflare_api_token", ""),
+        "OPENROUTER_API_KEY": getattr(settings, "openrouter_api_key", ""),
     }
     for i, key in enumerate(settings.llm_api_keys):
         named[f"LLM_API_KEY#{i}"] = key
