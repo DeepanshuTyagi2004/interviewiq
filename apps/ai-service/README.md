@@ -26,6 +26,8 @@ app/
   questions/           problem bank: collectors, index, per-problem content
   blueprint/           interview blueprints: selection, answer keys, persona, playbooks, policies, runs + trace
   profile_synthesis/   STUB — future candidate profile synthesis
+  research/, interviewer/, evaluation/, rounds/, gates/, linkedin/, resume/, profile_scoring/, exa/, obs/, templates/
+                       (see Subdirectories below)
 tests/                 self-checks (run: python -m tests.test_json_parse)
 ```
 
@@ -41,10 +43,16 @@ Required — the service **fails fast at startup** if any is unset:
 
 | Var | Purpose |
 |---|---|
-| `LLM_BASE_URL` | Base URL of the local llama.cpp (OpenAI-compatible) server. Never hardcoded. |
-| `LLM_MODEL` | Model name to request. Never hardcoded. |
-| `MONGODB_URI` | MongoDB connection string. |
+| `EXA_API_KEY` | Exa search key. |
+| `LLM_API_KEY` | Google AI Studio key(s), comma-separated. |
+| `LLM_MODEL_NAME` | Model name to request (for example `gemma-3-27b-it`). |
+| `MONGODB_URL` | MongoDB connection string. |
 | `INTERNAL_API_KEY` | Shared secret with interviewiq-api. |
+
+> Correction (EGM bootstrap, from `app/config.py`): the required variables are the five above. The earlier
+> `LLM_BASE_URL`, `LLM_MODEL` and `MONGODB_URI` names no longer match `Settings` (aliases in `app/config.py`).
+> `LLM_BASE_URL` is an optional alias with a default; the standalone `export` example in the Run section below
+> predates this and should use `MONGODB_URL`, `LLM_API_KEY`, `LLM_MODEL_NAME` and `EXA_API_KEY`.
 
 Optional (defaults in `app/config.py`): `MONGODB_DB`, `API_BASE_URL`,
 `SCRAPER_DELAY_SECONDS`, `SCRAPE_INTERVAL_DAYS`, `BRIEF_MIN_INTERVAL_HOURS`,
@@ -310,3 +318,31 @@ could go live. `INTERVIEWER_IDLE_PROCESSES` and `INTERVIEWER_LOAD_THRESHOLD` shr
 - Text-only rehearsal, no LiveKit: `.venv/bin/python -m app.interviewer.simulate --session <id> --script <file>`
 - Replay a session's decisions: `.venv/bin/python -m app.interviewer.trace <session_id>`
 - Latency spike: `.venv/bin/python scripts/interviewer_latency_spike.py --session <id>`
+
+---
+
+## EGM Contract
+
+### Overview
+The service root. `app/` is the FastAPI package (see [app/README.md](./app/README.md)); `scripts/` holds developer tools (see [scripts/README.md](./scripts/README.md)); `docs/` holds `evaluation.md`, `question-bank.md`, `round-packs.md` and design specs. Deploy files: `Dockerfile` (default `CMD` is the voice worker, `python -m app.interviewer.worker start`), `start.sh` (container entrypoint: uvicorn on `$PORT`, plus the worker when `INTERVIEWER_IN_CONTAINER=true`; exits when either exits), `livekit.toml` (LiveKit Cloud agent id), `requirements.txt`.
+
+### Interface
+- HTTP service: `uvicorn app.main:app` (dev: `pnpm --filter @interviewiq/ai-service dev`, port 8000). Routes are listed in [app/api](./app/api/README.md), [research](./app/research/README.md), [blueprint](./app/blueprint/README.md), [evaluation](./app/evaluation/README.md) and [linkedin](./app/linkedin/README.md).
+- Voice worker: `pnpm --filter @interviewiq/ai-service dev:interviewer`.
+- Management commands: `python -m app.cli`, `python -m app.questions_cli`, `python -m app.research.cli`.
+- `package.json` scripts: `setup`, `dev`, `test`, `dev:interviewer`.
+
+### Invariants
+- Required settings: `EXA_API_KEY`, `LLM_API_KEY`, `LLM_MODEL_NAME`, `MONGODB_URL`, `INTERNAL_API_KEY`; startup fails fast without them.
+- Internal routes require the `X-Internal-Api-Key` header.
+- Python deps live in `requirements.txt`; `package.json` only lets turbo and pnpm run tasks.
+
+### Side Effects
+- Connects to MongoDB, calls Exa and the LLM providers, and (worker) connects to LiveKit; see [app/README.md](./app/README.md) for the full list.
+
+### Verification
+- Run: `pnpm --filter @interviewiq/ai-service test` (runs `.venv/bin/python -m pytest -q`; set up the virtualenv with `pnpm --filter @interviewiq/ai-service setup`).
+
+### Subdirectories
+- [app](./app/README.md) - the service package and its subpackage index.
+- [scripts](./scripts/README.md) - rehearsal, judge, gate-eval and deploy scripts.

@@ -33,6 +33,7 @@ You practise round by round, out loud, and get a debrief after every round.
 10. [Product rules we never break](#product-rules-we-never-break)
 11. [Roadmap and next plans](#roadmap-and-next-plans)
 12. [Contributing](#contributing)
+13. [System blueprint](#system-blueprint)
 
 ---
 
@@ -689,3 +690,41 @@ flowchart LR
 Deeper, area-specific guides live in [`CLAUDE.md`](./CLAUDE.md),
 [`apps/web/CLAUDE.md`](./apps/web/CLAUDE.md), [`apps/api/CLAUDE.md`](./apps/api/CLAUDE.md) and
 [`docs/PROJECT_OVERVIEW.md`](./docs/PROJECT_OVERVIEW.md).
+
+---
+
+## System blueprint
+
+A map of the code contracts. Every code directory under `apps/` has its own `README.md`, which lists its interface, invariants and side effects. Start from the links below and follow each folder's subdirectory links down.
+
+### Subdirectories & System Boundaries
+
+- apps: [./apps/README.md](./apps/README.md) - the three deployable apps. They talk only over HTTP:
+  - web: [./apps/web/README.md](./apps/web/README.md) - the Next.js frontend. Presentation only; a client of the API.
+  - api: [./apps/api/README.md](./apps/api/README.md) - Express backend. Owns data, auth, collectors, sessions and every gating rule.
+  - ai-service: [./apps/ai-service/README.md](./apps/ai-service/README.md) - FastAPI service plus the LiveKit voice worker. Owns all LLM work.
+- packages/contracts - `openapi.yaml` (the web ↔ api ↔ ai-service contract) and the live-workspace JSON schema. No code; the web app generates its types from it.
+- infra: [./infra/README.md](./infra/README.md) - `docker-compose.yml` for the local stack and the env template. No code.
+- docs - product overview and `superpowers/` design specs and plans. No code.
+
+### Global Invariants
+
+- **Contract first.** `packages/contracts/openapi.yaml` defines the HTTP shapes. The web app generates its types from it (`pnpm contracts:types`) and never hand-writes DTO types. The live-workspace messages are defined in Zod (`apps/web/features/interview-live/protocol`) and mirrored by Pydantic models in `apps/ai-service/app/interviewer/protocol.py`.
+- **Logic lives in one place.** LLM work goes in `apps/ai-service`, rules and persistence in `apps/api`, presentation in `apps/web`. Gating (pass marks, cooldowns, round unlocks, readiness) is enforced by the API; the UI only reflects it.
+- **Backend-owned auth.** The API issues HS256 JWTs and rotates refresh tokens. The browser keeps the access token in memory only. Service-to-service calls use `X-Internal-Api-Key`.
+- **One engineering-level enum everywhere.** `intern`, `fresher`, `sde1`, `sde2`, `sde3`, `staff`, `principal`, `distinguished`. Legacy aliases normalize on read only.
+- **Separate contracts for description and scores.** The descriptive profile summary carries no scores or ranks. The profile-scoring beta, JD fit and the interview round score each have their own contract and never feed one another.
+- **Official loops only.** Only unedited, suggested loops count toward loop progress and readiness. An edited process is standalone. Readiness is never a badge and never implies company endorsement.
+- **Nothing unverified is stored in the problem bank**, and the candidate never sees a round's topics, problems or difficulty before the round.
+- **Shared values are mirrored by hand and must change together.** These include `PREP_VERSION` (API ↔ AI service), company `slugify` (`apps/api/src/domain/slug.ts` ↔ `apps/ai-service/app/research/normalize/identity.py`), research `NODE_ORDER` (web constants ↔ AI service) and the addressed-check switch (web `addressedCheckOn` ↔ AI service `ADDRESSED_CHECK`).
+
+### Global Side Effects
+
+- **Postgres (Supabase)**, owned by `apps/api` through Drizzle. Migrations in `apps/api/drizzle/` run at API startup.
+- **MongoDB (Atlas)**: the API's document database (candidate profiles, profile fragments, round reports, seen problems) and the AI service's own database (research, briefs, problem bank, blueprints, live runs, evaluations).
+- **External services**: LiveKit (rooms, agent dispatch), Deepgram and Sarvam (speech), LLM providers (Gemini, Groq, OpenRouter, Cloudflare and other OpenAI-compatible endpoints), Exa search, GitHub (OAuth and GraphQL), LeetCode and the coding-platform sites, Google OAuth, PostHog, Vercel Analytics, and optionally Langfuse.
+- **In-process schedulers**: the API runs blueprint and evaluation reconcile, live-session sweep, GitHub refresh and profile-scoring jobs. The AI service runs the weekly company-research cron unless `SCHEDULER_ENABLED` is false (it defaults to true).
+
+### System Verification
+
+- Run: `pnpm test`. Turborepo runs each app's suite: `vitest run` for web and api, and `.venv/bin/python -m pytest -q` for ai-service, which needs its venv from `pnpm --filter @interviewiq/ai-service setup`.
