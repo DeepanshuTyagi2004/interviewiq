@@ -85,7 +85,6 @@ _LINE_ORDINAL = re.compile(r"\b(first|second|third|fourth)\b", re.IGNORECASE)
 SAID_WHILE_THEY_ANSWER = frozenset({"end", "final_warning", "mention_violation", "problem_line", "closing", "wrap_up_now", "hold"})
 ANSWER_WAIT_S = 20.0
 END_REQUEST_WATCHDOG_S = 8.0
-START_CODING_QUIET_S = 60.0     # after they said they were about to write the code, no filler line for this long
 DEAD_AIR_S = 7.0                # a candidate turn nobody has started answering this long is answered now (live round 781a1f0a, turn 10)
 MERGE_WINDOW_S = 6.0            # a fragment whose reply was cut before audio is joined to the continuation spoken within this long (live round 781a1f0a, turns 24 and 26)
 UNPLAYED_AFTER_S = 8.0          # a spoken turn the voice never confirmed, with the interviewer silent this long, was dropped before it played
@@ -286,7 +285,6 @@ class InterviewRun:
         self.turn_ended_at: float | None = None
         self.awaiting_audio: int | None = None
         self._unconfirmed: dict[int, dict[str, Any]] = {}   # turns spoken as far as we know, until the voice confirms each was played
-        self._started_coding_at: float | None = None   # when they said they were about to write the code, until the interviewer speaks again
         self._skips = 0                               # replies skipped in a row because they were still talking
         self.loudness: Any = None                      # a loudness.CandidateLoudness fed from the candidate's microphone (worker.py); None when there is none
         self._last_ask_at = float("-inf")             # when the interviewer last asked a question that was said (patience before it asks again)
@@ -515,7 +513,6 @@ class InterviewRun:
         self._trailed = None                    # they spoke again: a held-back turn is part of this one now
         if not (is_acknowledgement(text) or is_line_check(text)):
             self.conductor.drop_resay()         # they carried on with something of their own: the turn they never heard is not owed
-        self._started_coding_at = now if self._starts_coding_on_screen(text) else None
         # The reply to the last fragment was cut before any audio, so the candidate heard nothing and carried on: the two are one turn and
         # get one answer, not a reply to the tail alone ("Can you" ... "change it?", live round 781a1f0a, turns 24 and 26). The transcript
         # and the store keep both fragments as their own turns.
@@ -1005,7 +1002,6 @@ class InterviewRun:
                     self._drop_unplayed(t)
             return
         self._cut_before_audio = False
-        self._started_coding_at = None            # the interviewer has spoken since: the quiet is over
         self.history.append({"role": "assistant", "content": text.strip() + (" (interrupted)" if interrupted else "")})
         self.history = self.history[-MAX_HISTORY * 2:]
         if self.d.addressed_mode != "off" and is_invite(text):
@@ -1667,9 +1663,9 @@ class InterviewRun:
         failed = False
         problem_in_play = self.conductor.problem_allowed()
         quiet_coding = item.kind == "slot" and self.tools._on_screen() and starts_coding(candidate_text or "")
-        # Never "say a bit more" to someone about to type: now, and on a proactive turn within a minute of their saying so.
-        no_filler = quiet_coding or (candidate_text is None and self._started_coding_at is not None
-                                     and self.d.clock() - self._started_coding_at < START_CODING_QUIET_S)
+        # Never "say a bit more" to someone about to type, in the reply to their saying so. Later turns follow the usual silence check-ins
+        # (the minute of quiet after "I'll start coding" was removed, owner 2026-12-02).
+        no_filler = quiet_coding
         time_ok = self._time_talk_ok(item, orders)
         # The plan has not left the problem on screen, so the coding part is not over however the talker words it (b2 quiet_thinker).
         holds_problem = item.kind == "slot" and self.tools.in_play() and not self.conductor.may_leave_problem(item)[0]
@@ -2386,8 +2382,6 @@ class InterviewRun:
             return
         if self._problem_shown_at is not None:
             self._problem_shown_at = min(self._problem_shown_at + gap, now)
-        if self._started_coding_at is not None:
-            self._started_coding_at = min(self._started_coding_at + gap, now)
         if self.addressed.checkin_at is not None:
             self.addressed.checkin_at = min(self.addressed.checkin_at + gap, now)
 

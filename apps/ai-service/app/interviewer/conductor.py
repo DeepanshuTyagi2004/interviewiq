@@ -281,7 +281,9 @@ class Rules:
     converge_at: float = 0.8
     grace_seconds: float = 60.0
     silence_talking_s: float = 20.0
-    silence_coding_s: float = 120.0
+    # In a coding part the check-ins after a silence come at 60 s, 90 s, then every 120 s (owner 2026-12-02; was 120, 240, 480 s).
+    silence_coding_s: float = 60.0
+    silence_coding_max_s: float = 120.0
     ceiling_factor: float = 1.5
     filler_max_s: int = 240
     proctor_final_warning_at: int = 2
@@ -2029,13 +2031,25 @@ class Conductor:
                 new.append(self.move_on_order(item, now))
         if not self.candidate_speaking and not self.agent_speaking and not self.reply_owed and item.phase != "wrap_up" and not self.held():
             coding = item.kind == "slot"
-            limit = self.rules.silence_coding_s if coding else self.rules.silence_talking_s
-            if self.hints_for(item) != "none" and now - max(self.last_activity, self.nudged_at) >= limit * min(4, 2 ** self.nudges_in_a_row):
+            n = self.nudges_in_a_row
+            limit = (min(self.rules.silence_coding_max_s, self.rules.silence_coding_s * 1.5 ** n) if coding
+                     else self.rules.silence_talking_s * min(4, 2 ** n))
+            # The moment they asked for ("give me a minute") is over and they have said nothing since: the interviewer checks in at once
+            # (owner 2026-12-02), not after the usual silence. Their speaking ends the hold first (hold_until 0), so this fires only on silence.
+            hold_over = bool(self.hold_until) and now >= self.hold_until
+            if self.hints_for(item) != "none" and (hold_over or now - max(self.last_activity, self.nudged_at) >= limit):
                 # (an assessment's proctor stays silent: no check-in at all)
+                text = self._hold_over_text() if hold_over else self._silence_nudge_text(item, coding)
+                self.hold_until = 0.0
                 self.nudged_at = now
                 self.nudges_in_a_row += 1
-                new.append(self._order("nudge", self._silence_nudge_text(item, coding), now))
+                new.append(self._order("nudge", text, now))
         return new
+
+    @staticmethod
+    def _hold_over_text() -> str:
+        return ("The moment the candidate asked for is up and they have not spoken since. Check in gently in one short sentence: ask whether "
+                "they are ready to carry on, or how it is going. Do not suggest what to say.")
 
     def _silence_nudge_text(self, item: Item, coding: bool) -> str:
         """What the check-in after a silence says, in the round's own words: code, the board, or a plain conversation."""
