@@ -1,6 +1,7 @@
 """The talker's tools (spec §5.1) and their execution against the conductor and the workspace."""
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Any
 
 from app.interviewer.closing import asks_for_next_problem, leaves_the_part
@@ -84,17 +85,141 @@ class ToolExecutor:
     def __init__(self, run: InterviewRun) -> None:
         self.run = run
         self.keeping_problem = False          # set each turn by the run: the turn carries a keep_problem order, so no hint may be given
+        self._moved_in_turn: str | None = None     # the turn that already made a successful move (next_item, go_to, close_thread): one move per turn
+
+    # ------------------------------------------------------------ state-aware tool list (03bc5a6f, 2026-12-10)
+
+    def allowed(self, offered: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """`offered` narrowed to the moves the plan can make right now, so a move that would be refused is never on the model's menu (03bc5a6f seq 93: next_item
+        twice and show_problem twice in one turn; the executor's own refusals stay as the backstop). By the conductor's state: nothing but conduct and
+        the log once the round is over or in its closing; no next_item/go_to/skip_goal/open_thread/close_thread while the item cannot be left (a
+        problem just gone up, or one nobody has coded); no show_problem while the current problem is already on the screen; reveal only
+        for the kinds the problem has and the screen does not show yet; no hint past the ladder or in a turn that keeps the problem."""
+        try:
+            return self._allowed(offered)
+        except Exception:  # noqa: BLE001 - a state read must never leave the model without tools
+            return offered
+
+    def _allowed(self, offered: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        c = self._conductor
+        drop: set[str] = set()
+        cur = c.current()
+        if c.ended or cur.phase == "wrap_up":      # nothing moves or goes on the screen: the closing is the conductor's
+            return [t for t in offered if t["function"]["name"] in {"flag_conduct", "log_turn"}]
+        if getattr(c, "away_paused", lambda: False)():
+            drop |= AWAY_REFUSED
+        else:
+            # Only a problem is gated: a background part's refusal ("ask two more questions first") teaches the model what to do, and its own tools stay.
+            if cur.kind == "slot" and not (c.can_advance()[0] and c.may_leave_problem(cur)[0]):
+                drop |= {"next_item", "go_to"}
+        # The current problem is on screen: show_problem is dropped, EXCEPT on a slot-to-slot move, where the order says "call next_item and then show_problem"
+        # in one turn (run.py / conductor.py move orders): next_item survives the gate and a problem follows, so the menu keeps it (audit 2026-12-10). The
+        # executor's own check (`_show_problem` refuses another problem, one already up) stays the backstop.
+        if cur.kind == "slot" and self._on_screen() and not ("next_item" not in drop and self._slot_follows()):
+            drop.add("show_problem")
+        if cur.kind == "thread" and not any(i.kind == "slot" and i.status == "pending" for i in c.items):
+            drop.add("show_problem")
+        slot = self._slot() if cur.kind == "slot" else None
+        out = []
+        for t in offered:
+            name = t["function"]["name"]
+            if name in drop:
+                continue
+            if name == "reveal" and slot is not None:
+                kinds = self._unrevealed(slot) if self._reveal_asked() else []     # only when they asked (03bc5a6f seq 52: called on a process question)
+                if not kinds:
+                    continue
+                t = _tool("reveal", t["function"]["description"], {"kind": {"type": "string", "enum": kinds}}, ("kind",))
+            elif name == "give_hint" and slot is not None:
+                ladder = {int(h["step"]) for h in slot.get("hint_ladder", [])}
+                if self.keeping_problem or cur.hint_step + 1 not in ladder or c.hint_offer_open():
+                    continue
+            out.append(t)
+        return out
+
+    def _slot_follows(self) -> bool:
+        """The plan's next item is a coding problem (a move from this one to it is possible)."""
+        nxt = self._conductor.peek_next()
+        return nxt is not None and nxt.kind == "slot"
+
+    def _reveal_asked(self) -> bool:
+        asked = getattr(self._conductor, "reveal_was_asked", None)
+        return bool(asked()) if callable(asked) else True
+
+    def _unrevealed(self, slot: dict[str, Any] | None) -> list[str]:
+        """The reveal kinds this problem has text for that its card does not show yet."""
+        if slot is None:
+            return []
+        shown = self.run.d.workspace.cards.get(self._wire(slot), {}).get("sections", [])
+        return [k for k in ("constraints", "format") if reveal_text(slot, k) and not any(sec["id"] == f"{k}-{self._wire(slot)}" for sec in shown)]
+
+    def end_allowed(self) -> bool:
+        """The interviewer may say the round is ending, or take leave: the conductor ended it or ordered an ending or the closing, or the round is
+        in the candidate's questions or its wrap-up. Never otherwise (03bc5a6f seq 133: "I'm going to end the interview here" with no end order)."""
+        c = self._conductor
+        if c.ended or c.current().phase in ("wrap_up", "candidate_questions"):
+            return True
+        return any(o.kind in ("end", "closing", "wrap_up_now") for o in c.pending_orders())
+
+    def remaining_parts(self) -> set[str]:
+        """What the plan still has, as the talker may promise it: "projects" and "fundamentals" while a deep dive is pending or active, "questions"
+        for the candidate's, "coding" for a problem. Anything else a sentence promises is not in the plan."""
+        parts: set[str] = set()
+        for i in self._conductor.items:
+            if i.status not in ("pending", "active"):
+                continue
+            if i.phase == "deep_dive":
+                parts |= {"projects", "fundamentals"}
+            elif i.phase == "candidate_questions":
+                parts.add("questions")
+            elif i.kind == "slot":
+                parts.add("coding")
+        return parts
+
+    def coding_started(self) -> bool:
+        """The round is already in its coding part: a problem is current, or one has been given."""
+        c = self._conductor
+        return c.current().kind == "slot" or any(i.kind == "slot" and i.status in ("active", "done", "swapped") for i in c.items)
 
     async def execute(self, call: ToolCall, turn_id: str) -> dict[str, Any]:
         if call.name not in TOOL_NAMES or call.name == "log_turn":
             return {"ok": False, "error": f"unknown tool {call.name!r}"}
+        if getattr(call, "error", None):
+            # The model's arguments did not parse (llm.py): never run the tool with `{}` instead (audit 2026-12-10).
+            return {"ok": False, "error": f"bad arguments: {call.error}"}
+        if call.name in ("next_item", "go_to", "close_thread") and self._moved_in_turn == turn_id:
+            # One move per turn (03bc5a6f seq 93 called next_item twice): the second call is not the plan's wish but the model repeating itself.
+            return {"ok": False, "error": "you have already moved on in this turn: one move per turn"}
         if call.name in AWAY_REFUSED and getattr(self._conductor, "away_paused", lambda: False)():
             return {"ok": False, "error": "the candidate is away from the screen: nothing moves until they are back, so do not say anything is on their screen"}
         handler = getattr(self, f"_{call.name}")
         try:
-            return await handler(call.arguments or {}, turn_id)
+            outcome = await handler(call.arguments or {}, turn_id)
         except (KeyError, TypeError, ValueError) as exc:  # pydantic's ValidationError is a ValueError
             return {"ok": False, "error": f"bad arguments: {exc}"}
+        if call.name in ("next_item", "go_to", "close_thread") and outcome.get("ok"):
+            self._moved_in_turn = turn_id
+        return outcome
+
+    @staticmethod
+    def valid_arguments(name: str, args: dict[str, Any]) -> bool:
+        """The arguments fit the tool's schema: only its properties, every required one present, enums and simple types respected. The test a tool call
+        written as text must pass before it is run like a native one."""
+        spec = next((t["function"]["parameters"] for t in TOOLS if t["function"]["name"] == name), None)
+        if spec is None or not isinstance(args, dict):
+            return False
+        props = spec["properties"]
+        if any(k not in props for k in args) or any(r not in args for r in spec.get("required", [])):
+            return False
+        for k, v in args.items():
+            p = props[k]
+            if "enum" in p and v not in p["enum"]:
+                return False
+            if p.get("type") == "string" and not isinstance(v, str) or p.get("type") == "integer" and (isinstance(v, bool) or not isinstance(v, int)):
+                return False
+            if p.get("type") in ("array", "object") and not isinstance(v, (list, dict)):
+                return False
+        return True
 
     # ------------------------------------------------------------ helpers
 
@@ -231,7 +356,11 @@ class ToolExecutor:
             await self._send(problem_payload(slot, f"{label} (replaced)", self._wire(slot)))
 
     async def _reveal(self, args, turn_id):
+        if not self._reveal_asked():
+            return {"ok": False, "error": "they have not asked for the constraints or the format: do not put them on the screen"}
         slot, kind = self._slot(), args.get("kind")
+        if isinstance(kind, str) and re.sub(r"[^a-z]", "", kind.lower()) in ("inputoutput", "io", "inputformat", "outputformat", "inputandoutput"):
+            kind = "format"        # 03bc5a6f seq 44: the model wrote "input output" for the format
         text = reveal_text(slot, kind) if slot and kind in ("constraints", "format") else None
         if not text:
             return {"ok": False, "error": "nothing to reveal for this item"}
@@ -320,6 +449,8 @@ class ToolExecutor:
         # problem, and never past the next step.
         if self.keeping_problem:
             return {"ok": False, "error": "you are keeping the problem this turn: no hint"}
+        if self._conductor.hint_offer_open():
+            return {"ok": False, "error": "you have offered a hint: give it only after they say yes"}
         given = self._conductor.current().hint_step
         step = int(args.get("step") or given + 1)
         if step > given + 1:

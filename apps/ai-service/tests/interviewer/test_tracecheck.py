@@ -74,8 +74,9 @@ def test_a_third_re_ask_on_one_part_is_found_but_the_second_is_not():
     turns = []
     for n, ask in enumerate(asks):
         turns += [iv(2 * n + 1, ask, "candidate_intro"), cand(2 * n + 2, "We had a database migration fail once.", "candidate_intro")]
-    assert found(record(*turns[:6])) == []
-    assert found(record(*turns)) == [("third_reask", 7)]
+    assert found(record(*turns[:4])) == []
+    assert found(record(*turns[:6])) == [("same_question_repeated", 5)]            # three asks of one question: the 2026-12-10 check; the conductor's own rule counts to the fourth
+    assert found(record(*turns)) == [("same_question_repeated", 5), ("third_reask", 7)]
     ok_tool = [dict(t, tool_calls=[{"name": "go_to", "arguments": {}, "result": {"ok": True}}]) if t["seq"] == 5 else t for t in turns]
     assert found(record(*ok_tool)) == []                                           # a tool move starts the count again
 
@@ -169,7 +170,7 @@ def test_an_interrupted_or_failed_turn_never_counts_toward_a_third_re_ask():
     for n, ask in enumerate(asks):
         extra = {"interrupted": True} if n == 3 else {}
         turns += [iv(2 * n + 1, ask, "candidate_intro", **extra), cand(2 * n + 2, "We had a database migration fail once.", "candidate_intro")]
-    assert found(record(*turns)) == []
+    assert found(record(*turns)) == [("same_question_repeated", 5)]                 # the cut-off fourth ask is no third_reask, but three whole asks are one question
 
 
 # The last rehearsals (rh9) ran before the speech repair, the deferred topics and the no-minutes rule (rh9_wanders_off seq 5 said the round's minutes) existed, so a few lines in them are findings the
@@ -177,7 +178,10 @@ def test_an_interrupted_or_failed_turn_never_counts_toward_a_third_re_ask():
 # it is spoken) and "I'll leave the choice to you and pick it up when we get to that part", a line promises_to_return cannot tell from a
 # promise (the corpus leaves it unlabelled), and rh9_unplanned_topic seq 26, which asks "What does your code produce for that?" and puts
 # problem 2 up in one turn (the talker now holds the second of the two; the question follows "let's move to the next part", which question_after_close also finds). Anything else appearing here is a regression.
-KNOWN = {"rh9_wanders_off": [("time_spoken", 5), ("unrepaired_stumble", 9)], "rh9_unplanned_topic": [("promise_unkept", 12), ("question_after_close", 26), ("question_then_problem", 26)]}
+# The 2026-12-10 check same_question_repeated also finds real defects in those two older records: the framing question "Relay or Vibe?" asked
+# three times (seq 7, 9, 11) and the day-job question three times (seq 7, 9, 11). show_problem called twice in seq 14 (second "already") is no duplicate_tool_call any more.
+KNOWN = {"rh9_wanders_off": [("time_spoken", 5), ("unrepaired_stumble", 9), ("same_question_repeated", 11)],
+         "rh9_unplanned_topic": [("same_question_repeated", 11), ("promise_unkept", 12), ("question_after_close", 26), ("question_then_problem", 26)]}
 
 
 @pytest.mark.parametrize("path", REHEARSALS, ids=lambda p: p.stem)
@@ -798,3 +802,226 @@ def test_round_words_one_finding_per_offending_sentence():
 def test_round_words_fail_on_a_hint_in_an_online_assessment():
     turn = iv(1, "Here's a hint: think about a hash map.", "core-1")
     assert ("round_words", 1) in found({**record(turn), "blueprint": _round_bp("online-assessment")})
+
+
+# ---------------------------------------------------------------- live round 03bc5a6f (2026-12-10)
+# The round as a sanitized run record (fixtures/live_03bc5a6f.json). Each check below must find its part of it, and stay silent on a normal round.
+LIVE = Path(__file__).parent / "fixtures" / "live_03bc5a6f.json"
+
+
+def _live():
+    return json.loads(LIVE.read_text())
+
+
+def test_the_live_round_03bc5a6f_is_found_check_by_check():
+    got = {(f["check"], f["seq"]): f["severity"] for f in check_record(_live())}
+    expected = {("tool_call_spoken", 38): "fail", ("tool_call_spoken", 44): "fail", ("problem_left_early", 93): "fail", ("move_on_without_hint", 93): "warn",
+                ("false_time_up", 93): "fail", ("end_announced_without_end", 133): "warn",
+                ("candidate_question_unanswered", 51): "fail", ("candidate_question_unanswered", 59): "fail", ("candidate_question_unanswered", 61): "fail",
+                ("cut_in_streak", 42): "fail", ("outline_not_in_plan", 10): "fail", ("checkin_before_problem_line", 12): "fail",
+                ("duplicate_tool_call", 93): "fail", ("candidate_text_placeholder", 11): "warn"}
+    for key, severity in expected.items():
+        assert got.get(key) == severity, key
+    # seq 115, 119 and 125 (the same "what does one call return" ask) were generated but never played (`spoken: false`): the candidate heard it once, so the
+    # trace check does not call it a repeat; the conductor's own guard counts generated asks per problem (test_replay_03bc, test_conductor repeat-record tests).
+    assert not any(k[0] == "same_question_repeated" for k in got)
+    assert {f["severity"] for f in check_record(_live()) if f["check"] == "director_overrun"} == {"warn"}
+    assert len([f for f in check_record(_live()) if f["check"] == "director_overrun"]) == 2
+    assert [f for f in check_record(_live()) if f["check"] == "cut_in_streak"][0]["detail"].startswith("10 interviewer turns")
+
+
+def test_a_move_off_a_problem_before_the_think_floor_is_found_only_without_a_reason_to_leave():
+    def rec(**kw):
+        item = {"item_id": "core-1", "kind": "slot", "phase": "core", "status": "done", "turns": 5, "origin": "plan", "title": "", "max_seconds": 900,
+                "started_at": 0.0, "ended_at": 460.0, "ended_by": "moved on", "hint_step": 1, **kw.pop("item", {})}
+        return {**record(cand(1), iv(2, "Let's move to the next one.", tool_calls=[{"name": "next_item", "arguments": {"reason": "moved on"}, "result": {"ok": True}}]),
+                         items=[item]), **kw}
+    assert ("problem_left_early", 2) in found(rec())
+    assert [f for f in check_record(rec(item={"ended_at": 541.0})) if f["check"] == "problem_left_early"] == []                 # the floor is 540 s (60 % of 900)
+    assert [f for f in check_record(rec(gave_up_items=["core-1"])) if f["check"] == "problem_left_early"] == []
+    assert [f for f in check_record(rec(signals={"core-1": "strong"})) if f["check"] == "problem_left_early"] == []
+    assert [f for f in check_record(rec(item={"ended_at": 905.0})) if f["check"] == "problem_left_early"] == []                # its own time is up
+    short = rec(item={"max_seconds": 300, "ended_at": 290.0})                                                                  # a 300 s timebox: floor capped at 300 s
+    assert ("problem_left_early", 2) in found(short)
+
+
+def test_a_struggle_move_on_without_a_hint_warns_but_one_after_a_hint_or_a_time_up_does_not():
+    def rec(hint=0, ended=700.0, signal="struggling"):
+        item = {"item_id": "core-1", "kind": "slot", "phase": "core", "status": "done", "turns": 5, "origin": "plan", "title": "", "max_seconds": 900,
+                "started_at": 0.0, "ended_at": ended, "ended_by": "moved on", "hint_step": hint}
+        return {**record(cand(1), iv(2, "Let's move to the next one.", tool_calls=[{"name": "next_item", "arguments": {}, "result": {"ok": True}}]), items=[item]), "signals": {"core-1": signal}}
+    assert [(f["check"], f["severity"]) for f in check_record(rec()) if f["check"] == "move_on_without_hint"] == [("move_on_without_hint", "warn")]
+    assert [f for f in check_record(rec(hint=1)) if f["check"] == "move_on_without_hint"] == []
+    assert [f for f in check_record(rec(ended=900.0)) if f["check"] == "move_on_without_hint"] == []
+    assert [f for f in check_record(rec(signal="adequate")) if f["check"] == "move_on_without_hint"] == []
+
+
+def test_a_false_time_up_is_found_but_a_true_one_and_a_wrap_up_are_not():
+    def rec(ended, text="Time is up on this one, so let's move on.", orders=()):
+        item = {"item_id": "core-1", "kind": "slot", "phase": "core", "status": "done", "turns": 5, "origin": "plan", "title": "", "max_seconds": 900, "started_at": 0.0,
+                "ended_at": ended, "ended_by": "moved on"}
+        return record(cand(1), iv(2, text, orders=list(orders), tool_calls=[{"name": "next_item", "arguments": {"reason": "next"}, "result": {"ok": True}}]), items=[item])
+    assert ("false_time_up", 2) in found(rec(500.0))
+    assert [f for f in check_record(rec(905.0)) if f["check"] == "false_time_up"] == []
+    assert [f for f in check_record(rec(500.0, orders=[{"kind": "wrap_up_now", "text": "x"}])) if f["check"] == "false_time_up"] == []
+    assert [f for f in check_record(rec(500.0, text="Let's move on to the next one.")) if f["check"] == "false_time_up"] == []
+
+
+def test_an_ending_announced_without_an_end_order_is_found_but_a_backed_one_is_not():
+    said = "I'm going to end the interview here because of that remark."
+    mid = record(iv(1, said, spoken=False), cand(2), iv(3, "What does one call return?"))
+    assert [(f["check"], f["severity"]) for f in check_record(mid) if f["check"] == "end_announced_without_end"] == [("end_announced_without_end", "warn")]
+    played = record(iv(1, said), cand(2), iv(3, "What does one call return?"))
+    assert [f["severity"] for f in check_record(played) if f["check"] == "end_announced_without_end"] == ["fail"]
+    backed = record(iv(1, said, orders=[{"kind": "end", "text": "x"}]), cand(2), iv(3, "Anything else?"))
+    assert [f for f in check_record(backed) if f["check"] == "end_announced_without_end"] == []
+    last = record(cand(1), iv(2, "I'm ending the interview here. Thank you for your time."))
+    assert [f for f in check_record(last) if f["check"] == "end_announced_without_end"] == []
+
+
+def test_the_same_question_three_times_is_found_but_a_followup_and_a_requested_repeat_are_not():
+    q = ["So with the recursion, what does one call return to you?", "Let's pin down the recursion itself: when you make that call, what exactly does a single call give back?",
+         "In that recursive call, what does one call return to you?"]
+    rec = record(iv(1, q[0]), cand(2, "We take a window."), iv(3, q[1]), cand(4, "Append the array again."), iv(5, q[2]))
+    assert ("same_question_repeated", 5) in found(rec)
+    follow = record(iv(1, "What would the brute force look like?"), cand(2), iv(3, "How would you check it on the first example?"), cand(4),
+                    iv(5, "And what is its time complexity?"), cand(6), iv(7, "Could you tighten that with a hash map?"))
+    assert [f for f in check_record(follow) if f["check"] == "same_question_repeated"] == []
+    asked = record(iv(1, q[0]), cand(2, "Sorry, can you repeat that?"), iv(3, q[1]), cand(4), iv(5, "What did you decide about the loop bounds?"))
+    assert [f for f in check_record(asked) if f["check"] == "same_question_repeated"] == []
+    moved = record(iv(1, q[0]), cand(2), iv(3, q[1]), cand(4), iv(5, q[2], tool_calls=[{"name": "reveal", "arguments": {}, "result": {"ok": True}}]))
+    assert [f for f in check_record(moved) if f["check"] == "same_question_repeated"] == []
+
+
+def test_a_candidate_question_left_unanswered_is_found_but_an_answered_or_self_directed_one_is_not():
+    ask = cand(1, "Wait, how will this interview end? What marks it?")
+    assert ("candidate_question_unanswered", 1) in found(record(ask, iv(2, "Let's keep our focus on the problem itself."), cand(3), iv(4, "Take the first example.")))
+    answered = record(ask, iv(2, "The interview ends after the second problem, with time for your questions."))
+    assert [f for f in check_record(answered) if f["check"] == "candidate_question_unanswered"] == []
+    yes = record(cand(1, "Can I use Python for this?"), iv(2, "Yes, go ahead."))
+    assert [f for f in check_record(yes) if f["check"] == "candidate_question_unanswered"] == []
+    to_self = {**cand(1, "So what is it asking, the total time of the task?"), "addressed": {"result": "thinking_aloud"}}
+    assert [f for f in check_record(record(to_self, iv(2, "Take your time."), cand(3), iv(4, "Go on."))) if f["check"] == "candidate_question_unanswered"] == []
+    reveal = record(cand(1, "What are the constraints for this problem?"),
+                    iv(2, "Here they are.", tool_calls=[{"name": "reveal", "arguments": {"kind": "constraints"}, "result": {"ok": True}}]))
+    assert [f for f in check_record(reveal) if f["check"] == "candidate_question_unanswered"] == []
+
+
+def test_a_cut_in_streak_is_found_once_with_its_count_and_a_few_cut_offs_are_not():
+    def cut(seq):
+        return iv(seq, "", interrupted=True)
+    many = record(*[t for n in range(5) for t in (cand(n * 2 + 1), cut(n * 2 + 2))])
+    assert [(f["check"], f["seq"]) for f in check_record(many) if f["check"] == "cut_in_streak"] == [("cut_in_streak", 2)]
+    assert "5 interviewer turns" in [f for f in check_record(many) if f["check"] == "cut_in_streak"][0]["detail"]
+    few = record(*[t for n in range(4) for t in (cand(n * 2 + 1), cut(n * 2 + 2))])
+    assert [f for f in check_record(few) if f["check"] == "cut_in_streak"] == []
+
+
+def test_an_outline_naming_parts_the_plan_lacks_is_found_but_a_matching_plan_is_not():
+    outline = "Let me get into it: after the coding problem or two, I'll ask about your project, then a few quick fundamentals on databases and Java, and we'll finish with your questions."
+    arc = [["greeting", 1, ""], ["candidate_intro", 2, ""], ["core", 28, ""], ["candidate_questions", 4, ""], ["wrap_up", 1, ""]]
+    items = [phase("greeting"), phase("candidate_intro", "active"), slot("core-1", "pending")]
+    rec = {**record(iv(1, outline, "candidate_intro"), items=items), "arc": arc}
+    assert ("outline_not_in_plan", 1) in found(rec)
+    with_dive = {**rec, "arc": [*arc[:3], ["deep_dive", 4, ""], *arc[3:]]}
+    assert [f for f in check_record(with_dive) if f["check"] == "outline_not_in_plan"] == []
+    plain = {**rec, "turns": [iv(1, "After a coding problem or two we'll finish with time for your questions. Let me put the first problem up.", "candidate_intro")]}
+    assert [f for f in check_record(plain) if f["check"] == "outline_not_in_plan"] == []
+
+
+def test_a_checkin_before_the_problem_line_is_found_but_one_after_it_is_not():
+    line = {"kind": "problem_line", "text": "Say only this line.", "consumed": True}
+    checkin = "Do you want me to step in there, or keep going?"
+    early = record(iv(1, checkin), iv(2, "Here is your first question. Give it a read, and ask me if anything isn't clear.", orders=[line]))
+    assert ("checkin_before_problem_line", 1) in found(early)
+    late = record(iv(1, "Here is your first question. Give it a read, and ask me if anything isn't clear.", orders=[line]), cand(2, "Hmm, okay."), iv(3, checkin))
+    assert [f for f in check_record(late) if f["check"] == "checkin_before_problem_line"] == []
+
+
+def test_a_repeated_flow_call_in_one_turn_is_found_but_two_different_moves_are_not():
+    ok = {"ok": True}
+    twice = record(iv(1, "Let's go.", tool_calls=[{"name": "next_item", "arguments": {"reason": "a"}, "result": ok}, {"name": "show_problem", "arguments": {}, "result": ok},
+                                                   {"name": "next_item", "arguments": {"reason": "b"}, "result": {"ok": False, "error": "just gone up"}},
+                                                   {"name": "show_problem", "arguments": {}, "result": {"ok": True, "already": True}}]))
+    assert [(f["check"], f["seq"]) for f in check_record(twice) if f["check"] == "duplicate_tool_call"] == [("duplicate_tool_call", 1)]
+    chain = record(iv(1, "Let's go.", tool_calls=[{"name": "next_item", "arguments": {"reason": "framing done"}, "result": ok}, {"name": "next_item", "arguments": {"reason": "intro done"}, "result": ok}]))
+    assert [f for f in check_record(chain) if f["check"] == "duplicate_tool_call"] == []
+    reveals = record(iv(1, "Both are up.", tool_calls=[{"name": "reveal", "arguments": {"kind": "constraints"}, "result": ok}, {"name": "reveal", "arguments": {"kind": "format"}, "result": ok}]))
+    assert [f for f in check_record(reveals) if f["check"] == "duplicate_tool_call"] == []
+
+
+def test_a_director_that_runs_too_often_or_too_slowly_warns_once_each():
+    def brief(at, latency=2000):
+        return {"at": 1000.0 + at, "brief": {"for_position": 1, "goal": "g"}, "latency_ms": latency}
+    rec = record(cand(1), iv(2, "Go on."))
+    busy = {**rec, "briefs": [brief(n * 3) for n in range(12)]}
+    assert [(f["check"], f["severity"]) for f in check_record(busy) if f["check"] == "director_overrun"] == [("director_overrun", "warn")]
+    slow = {**rec, "briefs": [brief(0), brief(30, 27902)]}
+    assert [f["detail"] for f in check_record(slow) if f["check"] == "director_overrun"] == ["1 brief(s) slower than 20000 ms, the slowest 27902 ms"]
+    calm = {**rec, "briefs": [brief(n * 20) for n in range(6)]}
+    assert [f for f in check_record(calm) if f["check"] == "director_overrun"] == []
+
+
+def test_a_candidate_placeholder_text_is_found_but_real_speech_is_not():
+    assert ("candidate_text_placeholder", 1) in found(record(cand(1, "ignored")))
+    assert ("candidate_text_placeholder", 1) in found(record(cand(1, "[null]")))
+    assert [f for f in check_record(record(cand(1, "I ignored the first element."), cand(2, "cough"))) if f["check"] == "candidate_text_placeholder"] == []
+
+
+def test_a_farewell_that_never_played_is_not_a_second_goodbye():
+    rec = record(iv(1, "I'm going to end the interview here. Thank you for your time.", spoken=False), cand(2), iv(3, "I'm ending the interview here. Thank you for your time."))
+    assert [f for f in check_record(rec) if f["check"] == "double_goodbye"] == []
+
+
+def test_the_new_checks_stay_silent_on_every_good_rehearsal_except_the_defects_known_in_them():
+    new = {"problem_left_early", "move_on_without_hint", "false_time_up", "end_announced_without_end", "candidate_question_unanswered", "cut_in_streak",
+           "outline_not_in_plan", "checkin_before_problem_line", "director_overrun", "candidate_text_placeholder"}
+    for path in REHEARSALS:
+        assert [f for f in check_record(json.loads(path.read_text())) if f["check"] in new] == [], path.stem
+
+
+def test_a_cut_in_streak_reads_the_runs_cut_ins_and_the_old_empty_turn_form_together():
+    cut_ins = [{"seq": 2 * n + 2, "at": 1000.0 + n, "ms_after_candidate": 8 if n % 2 else 900} for n in range(5)]
+    rec = {**record(*[cand(n * 2 + 1) for n in range(5)]), "cut_ins": cut_ins}
+    f = [x for x in check_record(rec) if x["check"] == "cut_in_streak"]
+    assert [(x["check"], x["seq"]) for x in f] == [("cut_in_streak", 2)] and "5 interviewer turns" in f[0]["detail"] and "2 began within 50 ms" in f[0]["detail"]
+    mixed = {**record(cand(1), iv(2, "", interrupted=True), cand(3), iv(4, "", interrupted=True), cand(5), iv(6, "", interrupted=True)), "cut_ins": cut_ins[:3] + [{"seq": 2, "ms_after_candidate": 5}]}
+    assert "6 interviewer turns" in [x for x in check_record(mixed) if x["check"] == "cut_in_streak"][0]["detail"]      # seq 2 is counted once
+    assert [x for x in check_record({**rec, "cut_ins": cut_ins[:4]}) if x["check"] == "cut_in_streak"] == []
+
+
+def test_a_second_show_problem_that_found_it_already_up_is_no_duplicate_but_a_repeated_move_or_double_work_is():
+    ok = {"ok": True}
+    already = record(iv(1, "Here it is.", tool_calls=[{"name": "show_problem", "arguments": {}, "result": ok}, {"name": "show_problem", "arguments": {}, "result": {"ok": True, "already": True}}]))
+    assert [f for f in check_record(already) if f["check"] == "duplicate_tool_call"] == []
+    move = record(iv(1, "Next.", tool_calls=[{"name": "next_item", "arguments": {"reason": "a"}, "result": ok}, {"name": "next_item", "arguments": {"reason": "a"}, "result": ok}]))
+    assert ("duplicate_tool_call", 1) in found(move)
+    twice = record(iv(1, "A nudge.", tool_calls=[{"name": "give_hint", "arguments": {}, "result": ok}, {"name": "give_hint", "arguments": {}, "result": ok}]))
+    assert ("duplicate_tool_call", 1) in found(twice)
+
+
+def test_a_question_answered_through_an_order_or_a_section_is_answered_and_a_reveal_does_not_answer_a_process_question():
+    ask = cand(1, "Are duplicates possible in the input, do you know?")
+    by_order = record(ask, iv(2, "Go on.", orders=[{"kind": "answer_question", "text": "x", "consumed": True}]))
+    assert [f for f in check_record(by_order) if f["check"] == "candidate_question_unanswered"] == []
+    by_section = record(ask, iv(2, "Go on.", tool_calls=[{"name": "add_section", "arguments": {}, "result": {"ok": True}}]))
+    assert [f for f in check_record(by_section) if f["check"] == "candidate_question_unanswered"] == []
+    declined = record(ask, iv(2, "Go on.", orders=[{"kind": "decline_request", "text": "x"}]))
+    assert [f for f in check_record(declined) if f["check"] == "candidate_question_unanswered"] == []
+    process = record(cand(1, "So how will this interview end, can you tell me?"), iv(2, "Go on.", tool_calls=[{"name": "reveal", "arguments": {}, "result": {"ok": True}}]),
+                     cand(3), iv(4, "Mm."))
+    assert ("candidate_question_unanswered", 1) in found(process)
+
+
+def test_asks_the_candidate_never_heard_do_not_count_as_repeats():
+    q = "What does one call return here, exactly?"
+    turns = [cand(1), iv(2, q), cand(3), iv(4, q, spoken=False), cand(5), iv(6, q, spoken=False), cand(7), iv(8, q, spoken=False)]
+    assert [f for f in check_record(record(*turns)) if f["check"] in ("same_question_repeated", "third_reask")] == []
+    heard = [cand(1), iv(2, q), cand(3), iv(4, q), cand(5), iv(6, q)]
+    assert ("same_question_repeated", 6) in found(record(*heard))
+
+
+def test_a_neutral_question_fill_is_not_a_filler_after_they_started_coding():
+    line = LINES["neutral:question"][0]
+    rec = record(cand(1, "Okay, let me start writing the code now."), iv(2, line))
+    assert [f for f in check_record(rec) if f["check"] == "filler_after_start"] == []

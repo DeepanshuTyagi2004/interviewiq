@@ -56,7 +56,9 @@ def test_no_code_round_caps(monkeypatch):
     mem, run = run_to_end(request(), chats(9.0, must=False, logic="no"), monkeypatch, fx)
     assert run["status"] == "completed", run.get("error")
     rep = mem.evals[0]["report"]
-    assert rep["cap"] and rep["outcome"] == "below_pass" and rep["score"] <= 6.0
+    # the no-code areas are zeroed (0-10 scale), which already drags the base under the 6.5 cap: the cap no longer binds
+    assert rep["outcome"] == "below_pass" and rep["score"] <= 6.0 and rep["cap"] is None
+    assert {a["key"]: a["score"] for a in rep["areas"]}["code_correctness"] == 0.0
     assert rep["questions"][0]["code"]["text"] == ""
 
 
@@ -96,8 +98,15 @@ def _dispute(mem, monkeypatch, recheck, target="main"):
     return mem.runs[asyncio.run(go())]
 
 
+def _no_penalties():
+    """The default fixture's proctor, paste and warning events cost 11.85 points, which floors every score at 0 and hides a raise."""
+    fx = load()
+    fx["run"]["checkpoint"].update(proctor=[], warnings_given=[], pastes=[], change_requests={}, change_given=False, changes_round=0)
+    return fx
+
+
 def test_dispute_upheld_and_revised(monkeypatch):
-    mem, first = run_to_end(request(), chats(7.0), monkeypatch)
+    mem, first = run_to_end(request(), chats(7.0), monkeypatch, _no_penalties())
     score1 = mem.evals[0]["report"]["score"]
     up = _dispute(mem, monkeypatch, {"decision": "upheld", "score": 7.0, "explanation": "Stands."})
     assert up["status"] == "completed", up.get("error")
@@ -209,7 +218,7 @@ def test_question_dispute_shifts_areas_by_share_of_questions(monkeypatch):
     reply = part_reply(6.0)
     reply["questions"].append({**reply["questions"][0], "id": "second"})
     base = {"part_grade": reply, "round_synthesis": SYNTHESIS}
-    mem, _ = run_to_end(request(), (FakeChat(base), FakeChat(base), FakeChat(base)), monkeypatch)
+    mem, _ = run_to_end(request(), (FakeChat(base), FakeChat(base), FakeChat(base)), monkeypatch, _no_penalties())
     before = mem.evals[0]["report"]
     recheck = {"part_grade": reply, "round_synthesis": SYNTHESIS, "dispute_recheck": {"decision": "revised", "score": 8.0, "explanation": "x"}}
     monkeypatch.setattr(pipeline, "chat_factory", lambda settings: (FakeChat(base), FakeChat(base), FakeChat(recheck)))
@@ -433,3 +442,42 @@ def test_source_problem_topics_reach_practice_suggest(monkeypatch):
     assert seen["pool"] == []                                 # the pool loaded once for the run is handed to suggest, not loaded again
     src = seen["sources"]["Hash maps"]
     assert src.topics and src.topics <= seen["fallback"] and src.mapped, seen
+
+
+# ---------------------------------------------------------------- grading usage is recorded on the run (audit 2026-12-10)
+
+class _UsageChat:
+    """A FakeChat that also reports what OpenRouter reports: tokens, cached tokens, reasoning tokens and cost."""
+
+    def __init__(self, inner, model, cost):
+        self.inner, self.model, self.cost = inner, model, cost
+
+    async def json(self, messages, schema_name, schema, max_tokens=3000):
+        data, _ = await self.inner.json(messages, schema_name, schema, max_tokens)
+        return data, {"prompt_tokens": 1000, "completion_tokens": 200, "prompt_tokens_details": {"cached_tokens": 600},
+                      "completion_tokens_details": {"reasoning_tokens": 50}, "cost": self.cost}
+
+
+def test_the_run_document_carries_the_usage_of_every_grading_call(monkeypatch):
+    a, b, c = chats(7.0)
+    metered = (_UsageChat(a, "model-a", 0.01), _UsageChat(b, "model-b", 0.02), _UsageChat(c, "model-c", 0.03))
+    mem, run = run_to_end(request(), metered, monkeypatch)
+    assert run["status"] == "completed", run.get("error")
+    usage = run["usage"]
+    assert set(usage["graders"]) >= {"A", "B", "synthesis"}                      # one part ran: A and B graded it, A wrote the synthesis
+    ga, gb, gs = usage["graders"]["A"], usage["graders"]["B"], usage["graders"]["synthesis"]
+    assert (ga["model"], gb["model"], gs["model"]) == ("model-a", "model-b", "model-a")
+    assert ga["calls"] >= 1 and ga["prompt_tokens"] == 1000 * ga["calls"] and ga["cached_tokens"] == 600 * ga["calls"]
+    assert ga["completion_tokens"] == 200 * ga["calls"] and ga["reasoning_tokens"] == 50 * ga["calls"] and ga["cost"] == round(0.01 * ga["calls"], 6)
+    total = usage["total"]
+    assert total["calls"] == sum(r["calls"] for r in usage["graders"].values())
+    assert total["cost"] == round(sum(r["cost"] for r in usage["graders"].values()), 6) and total["prompt_tokens"] == 1000 * total["calls"]
+
+
+def test_usage_meter_counts_calls_without_usage_and_never_breaks_grading():
+    from app.evaluation.graders import UsageMeter
+    m = UsageMeter()
+    m.add("A", "x", {})
+    m.add("A", "x", None)
+    m.add("A", "x", {"prompt_tokens": 5, "cost": None})
+    assert m.doc()["graders"]["A"]["calls"] == 3 and m.doc()["total"]["prompt_tokens"] == 5 and m.doc()["total"]["cost"] == 0.0

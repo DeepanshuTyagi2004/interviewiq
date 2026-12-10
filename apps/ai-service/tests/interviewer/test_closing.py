@@ -778,3 +778,89 @@ def test_something_else_and_no_experience_asks_are_asks_for_another_example():
         assert asks_for_other_example(said), said
     assert not asks_for_other_example("I haven't worked on anything like that, but in college we built a similar thing.")
     assert not asks_for_other_example("I did something else on that project too, a small cache.")
+
+
+# ------------------------------------------------------------------ 03bc5a6f (2026-12-10): tool calls written as text, endings, promises
+
+from app.interviewer.closing import (announces_end, leaks_tool_call, parse_text_tool_call, promised_parts, strip_coding_now, text_tool_call_cue)
+from app.interviewer.tools import TOOL_NAMES
+
+
+def test_a_tool_call_or_its_result_written_as_text_is_recognised_and_speech_is_not():
+    for text in ('@@Calling tool: reveal "ok": true, "kind": "constraints", "already present": false',          # 03bc5a6f seq 38
+                 '"name": "reveal", "arguments": "kind": "input output"',                                          # seq 44
+                 'reveal(kind="constraints")', '<tool_call>{"name": "next_item"}</tool_call>', "I will call next_item now", '"ok": true, "kind": "format"'):
+        assert leaks_tool_call(text) and text_tool_call_cue(text), text
+    for text in ("I'll pull those up for you.", "What does your loop return?", "Let me draw your attention to the second line.", "OK, that works."):
+        assert not leaks_tool_call(text), text
+
+
+def test_a_tool_call_written_as_text_is_parsed_only_when_the_tool_and_arguments_read_cleanly():
+    names = TOOL_NAMES - {"log_turn"}
+    assert parse_text_tool_call('@@Calling tool: reveal "ok": true, "kind": "constraints", "already present": false', names) == ("reveal", {"kind": "constraints"})
+    assert parse_text_tool_call('{"name": "reveal", "arguments": {"kind": "format"}}', names) == ("reveal", {"kind": "format"})
+    assert parse_text_tool_call('reveal(kind="constraints")', names) == ("reveal", {"kind": "constraints"})
+    assert parse_text_tool_call('"name": "reveal", "arguments": "kind": "input output"', names) == ("reveal", {"kind": "input output"})   # the caller's schema check refuses it
+    assert parse_text_tool_call("I'll pull those up for you.", names) is None
+    assert parse_text_tool_call('"name": "made_up_tool", "arguments": {}', names) is None
+
+
+def test_announcing_the_end_of_the_round_in_any_wording_is_recognised_and_an_outline_is_not():
+    for text in ("I'm going to end the interview here because of that remark. Thank you for your time.",       # 03bc5a6f seq 133
+                 "I'm going to end the interview here because of that remark.", "I'll wrap up here.", "This interview is over.", "Thank you for your time, take care."):
+        assert announces_end(text), text
+    for text in ("We'll start with a chat, then the coding, and finish with time for your questions.", "Good, let's keep going.", "Let's end this loop early."):
+        assert not announces_end(text), text
+
+
+def test_a_sentence_promising_later_parts_names_them():
+    seq10 = ("Okay, let's get into the coding now — after the problem or two, I'll ask you about your Relay project, then a few quick fundamentals on "
+             "databases and Java, and we'll finish with time for your questions.")
+    assert promised_parts(seq10) == {"projects", "fundamentals"}
+    assert promised_parts("Then I'll ask a few quick questions on SQL.") == {"fundamentals"}
+    assert promised_parts("Tell me about your Relay project.") == set()                    # a question now promises nothing
+    assert promised_parts("I'll ask about your Python experience then.") == set()          # a language alone is not a promised area
+
+
+def test_the_coding_now_clause_is_cut_from_a_sentence_that_says_more():
+    assert strip_coding_now("Okay, let's get into the coding now — here is your second question.") == "Here is your second question."     # 03bc5a6f seq 93
+    assert strip_coding_now("Alright, let's get into the coding now.") == ""
+
+
+# ------------------------------------------------------------------ fix round 2 (audit 2026-12-10)
+
+def test_ordinary_mid_round_speech_does_not_announce_the_end_and_true_farewells_do():
+    for no in ("I'll stop you there for a second, what does that loop return?", "Let's stop there for this problem and look at the test cases.",
+               "You can stop here and run it.", "Let's stop right here and reconsider the data structure.", "I'll end my question there and let you think.",
+               "Thanks for your time on that explanation.", "Take care of the null case first.", "Take care with the off by one.",
+               "Best of luck with the second one.", "Thanks for coming back.", "Good, let's keep going.", "Let's end this loop early."):
+        assert not announces_end(no), no
+    for yes in ("I'm going to end the interview here because of that remark. Thank you for your time.", "I'm ending the interview here.",
+                "That's all the time we have, thank you for coming in today.", "We'll stop the round here.", "Take care.", "Thanks for your time today.",
+                "I'll wrap up here.", "This interview is over."):
+        assert announces_end(yes), yes
+
+
+def test_only_real_tool_cues_cut_the_turn_not_json_talk():
+    for talk in ('So the map holds "x": 5 and "y": 7, right?', 'Say you store "id": 12 for each user.', 'Imagine {"a": [1,2]} as the input.',
+                 'What if the dict has "name": "bob" in it?', 'Your output says "ok": true somewhere?', 'The key "count": 3 changes on each pass.'):
+        assert text_tool_call_cue(talk) is None, talk
+    assert text_tool_call_cue('"name": "reveal"') and text_tool_call_cue('"arguments": {}') and text_tool_call_cue('"ok": true, "kind": "format"')
+
+
+def test_the_coding_now_clause_is_only_an_announcement_that_coding_starts():
+    for talk in ("Let's discuss the technical approach first.", "Let's dive into the technical side of your project.", "Let's go over the technical details of your design.",
+                 "Let's look at the coding style you used."):
+        assert not announces_coding_now(talk) and strip_coding_now(talk) == talk, talk
+    for start in ("Let's get started with the technical part then.", "Alright, let's move on to the coding part.", "Time to jump into some coding.",
+                  "Let's get started with the technical part of the interview."):
+        assert announces_coding_now(start), start
+
+
+def test_a_promise_of_a_later_part_needs_part_wording():
+    for talk in ("Now we'll look at the fundamentals of hashing in your solution.", "Let's look at the fundamentals of hash maps.",
+                 "Now we'll go through the fundamentals of recursion here.", "Then we'll look at the fundamentals of hashing in your solution."):
+        assert promised_parts(talk) == set(), talk
+    assert promised_parts("Later we'll cover some fundamentals on operating systems.") == {"fundamentals"}
+    assert promised_parts("After that, a few fundamentals questions on Java.") == {"fundamentals"}
+    assert promised_parts("At the end I'll ask about your projects.") == {"projects"}

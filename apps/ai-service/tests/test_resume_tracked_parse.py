@@ -32,6 +32,8 @@ class _FakeLLM:
 class _FakeSettings:
     resume_llm_model = ""
     llm_model = "gemma-3-27b-it"
+    openrouter_api_key = ""
+    llm_fast_model = "fast-model"
 
 
 def _steps(run_id):

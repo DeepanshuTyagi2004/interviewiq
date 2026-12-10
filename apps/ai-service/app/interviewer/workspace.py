@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from typing import Any, Awaitable, Callable
 
 from app.interviewer.protocol import (BOARD_BACKUP_TOPIC, BOARD_RESTORE_TOPIC, BOARD_SNAPSHOT_TOPIC, WORKSPACE_TOPIC,
@@ -14,6 +15,63 @@ from app.interviewer.protocol import (BOARD_BACKUP_TOPIC, BOARD_RESTORE_TOPIC, B
 logger = logging.getLogger(__name__)
 # What changes what the candidate sees. Held back while the interviewer is speaking, so the screen follows the voice instead of leading it.
 HOLDABLE = frozenset({"room.state", "panel.show_problem", "panel.add_section", "panel.highlight", "panel.clear_highlight"})
+
+
+_CODE_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+CODE_LINE_CAP = 240          # one line of code or comment, as a model sees it
+CODE_HEAD_LINES = 40         # the first lines (imports, the signature) are always kept
+
+
+def window_code(lines: list[str], focus: int | None = None, *, max_lines: int = 300, max_chars: int = 12000,
+                head: int = CODE_HEAD_LINES) -> dict[str, Any]:
+    """The candidate's code as a model prompt may carry it (audit 2026-12-10: the browser may send 100,000 characters and every talker prompt and
+    director snapshot carried all of it, comments included). Each line has control characters and backticks removed and is capped; past the budget the
+    first lines are kept plus the region around `focus` (a 1-based line: the caret or latest edit; the end of the file when unknown), with a
+    "[... N lines not shown ...]" marker for each gap. Returns {"lines", "numbers", "omitted"}: `numbers[i]` is the true 1-based line number of
+    `lines[i]` (None for a marker), so a line number the model quotes still means the same line."""
+    clean = [(_CODE_CONTROL.sub("", ln).replace("`", "'")[:CODE_LINE_CAP]) for ln in lines]
+    n = len(clean)
+    if n <= max_lines and sum(len(x) + 1 for x in clean) <= max_chars:
+        return {"lines": clean, "numbers": list(range(1, n + 1)), "omitted": 0}
+    keep: set[int] = set()
+    used = 0
+    def take(i: int) -> bool:
+        nonlocal used
+        if i in keep:
+            return True
+        if len(keep) >= max_lines - 4 or used + len(clean[i]) + 1 > max_chars:
+            return False
+        keep.add(i)
+        used += len(clean[i]) + 1
+        return True
+    for i in range(min(head, n)):
+        if not take(i):
+            break
+    centre = min(max(0, (focus - 1) if focus else n - 1), n - 1)
+    lo = hi = centre
+    take(centre)
+    while lo > 0 or hi < n - 1:
+        progressed = False
+        if hi < n - 1 and take(hi + 1):
+            hi, progressed = hi + 1, True
+        if lo > 0 and take(lo - 1):
+            lo, progressed = lo - 1, True
+        if not progressed:
+            break
+    out: list[str] = []
+    numbers: list[int | None] = []
+    prev = -1
+    for i in sorted(keep):
+        if i != prev + 1:
+            out.append(f"[... {i - prev - 1} lines not shown ...]")
+            numbers.append(None)
+        out.append(clean[i])
+        numbers.append(i + 1)
+        prev = i
+    if prev < n - 1:
+        out.append(f"[... {n - 1 - prev} lines not shown ...]")
+        numbers.append(None)
+    return {"lines": out, "numbers": numbers, "omitted": n - len(keep)}
 
 
 class WorkspaceBridge:

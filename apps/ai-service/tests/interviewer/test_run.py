@@ -3,6 +3,8 @@ import asyncio
 import json
 
 from app.interviewer.lines import LINES, contains, matches
+from app.interviewer.llm import StreamEvent
+from app.interviewer.prompts import director_payload
 from app.interviewer.run import InterviewRun, RunDeps
 from app.interviewer.talker import Pacing
 from app.interviewer.protocol import parse_web
@@ -12,6 +14,7 @@ from tests.interviewer.fixtures import Clock, blueprint, context
 
 
 def make(turns, briefs=(), **extra):
+    extra.setdefault("append_retry_s", 0.0)      # tests never sleep real seconds: the store's one retry pause is zero here (voice_debounce_s is passed 0 by the tests that need it)
     clock = Clock()
     deps = RunDeps(blueprint=blueprint(), context=context(), talker_chat=FakeChat(turns), director_chat=FakeChat(briefs=list(briefs)),
                    workspace=FakeWorkspace(), api=FakeApi(), store=MemoryStore(), clock=clock, first_token_timeout_s=0.2, **extra)
@@ -542,7 +545,7 @@ def test_the_director_gets_each_digest_as_its_budgeted_text_not_every_span():
         run, deps, clock = make([say("Nice, go on.")])
         await run.start(None)
         await _narrate(run, clock)
-        return json.loads((await run._director_messages())[1]["content"][0]["text"])
+        return director_payload(await run._director_messages())
 
     activity = asyncio.run(go())["activity"]
     assert activity and activity[0]["text"].startswith("## Activity") and "spans" not in activity[0]
@@ -768,7 +771,7 @@ def test_a_goodbye_after_the_last_problem_ends_the_round_even_from_the_deep_dive
             c.current().turns = 3
             c.next_item("t")
         c.current().phase = "deep_dive"                       # a plan where the conversation never left the deep dive
-        await speak(run, "No, that's all from me, thank you.")
+        await speak(run, "No, that's all from me, thank you. Goodbye.")      # their own goodbye (the interviewer may say it back in any part)
         await asyncio.wait_for(run.finished.wait(), 1)
         return deps
 
@@ -861,6 +864,7 @@ def test_a_move_on_the_talker_declared_but_forgot_to_make_still_moves_the_plan_a
             c.next_item("t")
         deps.workspace.cards["core-1"] = {"sections": []}         # it is on screen
         c.current().coded = True
+        c.current().started_at -= c.think_floor_s(c.current())        # (they have also had the think floor on it: one floor for every way off a problem)
         await speak(run, "thank you")
         return run
 
@@ -930,6 +934,7 @@ def test_a_bare_transition_is_followed_by_the_opening_of_the_new_part_in_the_sam
             c.next_item("t")
         deps.workspace.cards["core-1"] = {"sections": []}
         c.current().coded = True
+        c.current().started_at -= c.think_floor_s(c.current())        # (they have also had the think floor on it: one floor for every way off a problem)
         out = await speak(run, "that's my answer")            # core-1 -> core-2 with a bare transition, nothing shown
         assert c.current().item_id == "core-2"
         await run.tick()
@@ -979,6 +984,7 @@ def test_a_move_to_the_projects_without_next_item_is_recognised_from_what_the_ta
             c.next_item("t")
         deps.workspace.cards["core-2"] = {"sections": []}
         c.current().coded = True
+        c.current().started_at -= c.think_floor_s(c.current())        # (they have also had the think floor on it: one floor for every way off a problem)
         c.items[c.index + 1:] = [i for i in c.items[c.index + 1:] if i.kind == "phase"]      # the last planned problem
         c.reserves.clear()                                                                  # and no extra problem to add
         await speak(run, "that's my solution")
@@ -1194,6 +1200,7 @@ def _round_with_two_problems(talk, realism=None):
             c.next_item("t")
         deps.workspace.cards["core-1"] = {"sections": []}
         c.current().coded = True                                  # they have written code: the problem may be left
+        c.current().started_at -= c.think_floor_s(c.current())        # (they have also had the think floor on it: one floor for every way off a problem)
         return run, deps, clock
     return build()
 
@@ -1240,6 +1247,7 @@ def test_saying_the_problem_is_on_their_screen_without_showing_it_shows_it():
             c.next_item("t")
         deps.workspace.cards["core-1"] = {"sections": []}
         c.current().coded = True
+        c.current().started_at -= c.think_floor_s(c.current())        # (they have also had the think floor on it: one floor for every way off a problem)
         await speak(run, "that's my answer")
         await run.tick()
         await speak(run)
@@ -1329,12 +1337,21 @@ def test_a_retry_pass_that_only_restates_the_first_passes_remark_is_dropped_like
     assert any(b["rule"] == "second_verdict" for b in run.talker.last.blocked)
 
 
+def _to_the_candidates_questions(run):
+    c = run.conductor
+    while c.current().item_id != "candidate_questions":
+        c.current().turns = 5
+        c.next_item("t")
+    c.current().turns = 5
+
+
 def test_a_turn_that_already_said_goodbye_is_not_retried_into_reopening_the_round():
     async def go():
         run, deps, clock = await _round_with_two_problems([
             say("I can't speak to that one.", "Thanks for your time, Aarav. Have a great day!",
                 "We'll wrap up here and you'll see the next steps on the InterviewIQ platform shortly."),    # the last is blocked
             say("But it's a sensible question.", "Anything else you'd like to ask me?")])
+        _to_the_candidates_questions(run)                      # a goodbye is only allowed there (or in the wrap-up): elsewhere the talker holds it back
         pieces = await speak(run, "how does the team pick its tools?")
         return pieces, run
 
@@ -1344,7 +1361,7 @@ def test_a_turn_that_already_said_goodbye_is_not_retried_into_reopening_the_roun
 
 def test_saying_the_problem_is_on_their_screen_from_the_conversation_part_when_a_problem_is_allowed_shows_it():
     async def go():
-        run, deps, clock = make([say("Good. Now let's get into the coding. The problem is on your screen, so take a look.")])      # said, no tools
+        run, deps, clock = make([say("Good. Now let's get into the coding, the problem is on your screen so take a look.")])      # said, no tools (one sentence: a second announcement of the move in one turn is held back, rule second_transition)
         await run.start(None)
         c = run.conductor
         while c.current().item_id != "candidate_intro":
@@ -1564,7 +1581,7 @@ def test_the_problem_and_the_layout_reach_the_screen_only_after_the_interviewer_
     assert ws.shown_types() == ["room.state", "panel.show_problem", "room.state"] and ws.shown[-1]["layout"] == "work"
 
 
-def test_a_reply_with_nothing_to_say_shows_what_it_changed_at_once():
+def test_a_reply_with_nothing_to_say_still_has_the_run_say_the_move_and_the_put_up_and_the_screen_follows_the_voice():
     async def go():
         ws = HoldingWorkspace()
         run, deps, _ = _make_with(ws, [say("<silent>", tools=(("show_problem", {}),))])
@@ -1574,7 +1591,10 @@ def test_a_reply_with_nothing_to_say_shows_what_it_changed_at_once():
         return out, ws, deps
 
     out, ws, deps = asyncio.run(go())
-    assert out == [] and "panel.show_problem" in ws.shown_types() and not ws.holding
+    # The problem went up with nothing said: the run says the move on and the put-up line itself (decided 2026-10-18), so the screen change is held for the voice
+    # (the put-up line is said before it changes), not shown at once.
+    assert len(out) == 2 and out[0] in LINES["bridge:first"] and "screen" in out[1]
+    assert "panel.show_problem" not in ws.shown_types() and any(m["type"] == "panel.show_problem" for m in ws.deferred) and ws.holding
     assert len(deps.talker_chat.calls) == 1                                # "Okay." is not pushed for an answer
 
 
@@ -1734,7 +1754,8 @@ def test_a_talker_that_said_the_line_itself_is_not_given_a_second_one():
         _go_to(run, "candidate_intro")
         return await speak(run, "ready")
 
-    assert sum(x in LINES["intro:first"] for x in asyncio.run(go())) == 1
+    said = " ".join(asyncio.run(go()))                 # the reply is spoken a sentence at a time: the two-sentence line is judged as a whole
+    assert sum(said.count(x) for x in LINES["intro:first"]) == 1
 
 
 def test_the_talker_is_told_the_exact_line_in_the_turn_that_moves_on_to_a_problem_not_only_after_the_move():
@@ -1944,8 +1965,10 @@ def test_a_bare_line_that_moves_the_plan_on_is_followed_by_the_opening_in_the_sa
         return run, deps, out
 
     run, deps, out = asyncio.run(go())
-    assert out[:3] == ["Perfect.", "Alright, let's get into the coding now.", "Let me put the first problem on your screen."]
-    assert len(out) == 4 and out[3] in LINES["intro:first"]                                  # the read line, once the screen has changed (no voice to wait for here)
+    # The first reply already moved the plan to the problem, so "let's get into the coding now" in the second is held back (the coding is under way: rule coding_again).
+    assert out[:2] == ["Perfect.", "Let me put the first problem on your screen."]
+    assert [b["rule"] for b in run.talker.last.blocked] == ["coding_again"]
+    assert len(out) == 3 and out[2] in LINES["intro:first"]                                  # the read line, once the screen has changed (no voice to wait for here)
     assert len(deps.talker_chat.calls) == 2
     assert run.conductor.current().item_id == "core-1"
     assert not [o for o in run.conductor.pending_orders() if o.kind == "open_item"]
@@ -2306,7 +2329,7 @@ def test_the_move_to_the_first_problem_carries_the_outline_sentence_for_that_sty
     assert "how the coding will run" not in run._problem_hint(1)
     first = next(i for i in run.conductor.items if i.kind == "slot")
     first.style = "with_outline"
-    assert "how the coding will run: about" in run._problem_hint(1)
+    assert "say in one sentence how the coding will run" in run._problem_hint(1) and "never a number of minutes" in run._problem_hint(1)      # (no length of time is ever said aloud)
     assert "how the coding will run" not in run._problem_hint(2)
 
 
@@ -2692,6 +2715,7 @@ def test_a_declared_move_on_that_leaves_the_part_is_refused_on_a_problem_with_no
                 c.next_item("t")
             c.current().turns = turns
             c.current().coded = True
+            c.current().started_at -= c.think_floor_s(c.current())        # (they have also had the think floor on it: one floor for every way off a problem)
             deps.workspace.cards["core-1"] = {"sections": []}
             await speak(run)
             return run.conductor.current().item_id
@@ -2715,6 +2739,7 @@ def test_a_problem_that_has_just_gone_up_may_not_be_left_but_a_give_up_or_a_pend
         gave_up = c.may_leave_problem(item)
         c.gave_up_items.discard(item.item_id)
         item.coded = True                       # (a problem nobody coded is not left on a move_on alone: see the conductor test)
+        item.started_at -= c.think_floor_s(item)        # (they have also had the think floor on it: one floor for every way off a problem)
         c._order("move_on", "time", clock())
         ordered = c.may_leave_problem(item)
         return refused, gave_up, ordered
@@ -2761,6 +2786,8 @@ P20_OUTLINE_INTRO = ("That works well. So, let me tell you how this round will r
 def test_a_next_item_that_lands_on_the_framing_while_the_words_gave_the_outline_and_asked_for_the_introduction_completes_the_move():
     async def go():
         run, deps, _ = _chat_run([say(P20_OUTLINE_INTRO, tools=(("next_item", {"reason": "small talk finished"}),))])
+        _with_deep_dive(run)                              # the outline promises the projects: the plan must have them (else it is held back, rule outline_mismatch)
+        run.conductor = type(run.conductor)(run.d.blueprint, run.round_seconds, run.d.rules, run.d.clock, run.skills)
         await run.start(None)
         c = run.conductor
         c.go_to("small_talk", "t")
@@ -2810,6 +2837,7 @@ def test_a_successful_skip_goal_does_not_stop_a_declared_move_on_from_a_problem_
             c.next_item("t")
         c.current().turns = 1
         c.current().coded = True
+        c.current().started_at -= c.think_floor_s(c.current())        # (they have also had the think floor on it: one floor for every way off a problem)
         deps.workspace.cards["core-1"] = {"sections": []}
         await speak(run)
         return run
@@ -2911,6 +2939,7 @@ def test_a_declared_wrap_up_of_a_problem_nobody_wrote_code_for_does_not_move_the
         stayed = c.current().item_id
         await run.on_web_message(web({"type": "code.snapshot", "version": 1, "language": "python", "text": "def f(nums):\n    return nums\n"}))
         assert c.current().coded
+        c.current().started_at -= c.think_floor_s(c.current())        # (and they have had the think floor on it: one floor for every way off a problem)
         await speak(run)
         return stayed, c.current().item_id
 
@@ -3026,7 +3055,7 @@ def test_starting_to_code_is_answered_when_no_problem_is_on_screen_or_an_order_i
     assert asyncio.run(go()) == (False, False)
 
 
-def test_when_everything_said_after_the_candidate_starts_coding_is_held_back_no_filler_is_spoken():
+def test_when_everything_said_in_reply_to_the_candidate_starting_to_code_is_held_back_no_filler_is_spoken():
     async def go():
         held = "Go ahead and write it, I'll look at it when you're done."
         run, deps, clock = make([say(held), say(held), say(held), say(held), say(held), say(held)])
@@ -3035,26 +3064,25 @@ def test_when_everything_said_after_the_candidate_starts_coding_is_held_back_no_
         run.talker.said.add("Go ahead and write the code when you are ready.", "earlier")
         run.on_user_text(CODING)
         first = [p async for p in run.reply(CODING)]
-        later = [p async for p in run.reply(None)]                          # a proactive turn right after they started (nothing was said between)
+        later = [p async for p in run.reply(None)]                          # a proactive turn right after they started: the minute of quiet is gone (owner 2026-12-02)
         clock.advance(61)
         much_later = [p async for p in run.reply(None)]                     # a minute on the filler is allowed again
         return first, later, much_later
 
     first, later, much_later = asyncio.run(go())
-    assert first == [] and later == [] and len(much_later) == 1 and matches("neutral", much_later[0])
+    assert first == [] and len(later) == 1 and matches("neutral", later[0]) and len(much_later) == 1 and matches("neutral", much_later[0])
 
 
-def test_the_start_coding_quiet_is_set_when_their_words_arrive_and_ends_when_the_interviewer_speaks():
+def test_saying_they_are_about_to_code_starts_no_timed_quiet_only_the_reply_to_it_skips_filler():
+    """The minute of enforced quiet after "I'll start coding" was removed (owner 2026-12-02); only the reply to that line skips filler."""
     async def go():
         run, deps, _ = make([])
         await run.start(None)
         _on_problem(run, deps)
         run.on_user_text(CODING)
-        armed = run._started_coding_at is not None
-        run.on_conversation_item("assistant", "Sure.", False)
-        return armed, run._started_coding_at
+        return hasattr(run, "_started_coding_at"), run._starts_coding_on_screen(CODING)
 
-    assert asyncio.run(go()) == (True, None)
+    assert asyncio.run(go()) == (False, True)
 
 
 def test_a_first_sentence_that_gives_their_answer_back_is_dropped_when_the_reply_has_more():
@@ -3187,6 +3215,7 @@ def test_a_turn_that_puts_the_next_problem_up_in_words_shows_it_in_that_turn_and
             c.next_item("t")
         deps.workspace.cards["core-1"] = {"sections": []}
         c.current().coded = True
+        c.current().started_at -= c.think_floor_s(c.current())        # (they have also had the think floor on it: one floor for every way off a problem)
         out = await speak(run, "that's my answer")
         shown = "core-2" in deps.workspace.cards                             # before any later turn
         await run.tick()
@@ -3213,6 +3242,7 @@ def test_a_put_up_line_said_in_a_turn_with_no_tools_is_not_said_again_when_the_p
             c.next_item("t")
         deps.workspace.cards["core-1"] = {"sections": []}
         c.current().coded = True
+        c.current().started_at -= c.think_floor_s(c.current())        # (they have also had the think floor on it: one floor for every way off a problem)
         out = await speak(run, "that's my answer")
         await run.tick()
         return run, deps, out
@@ -3238,6 +3268,7 @@ def test_a_turn_that_declares_the_coding_part_done_after_the_last_problem_moves_
         deps.workspace.cards["core-2"] = {"sections": []}
         await run.on_web_message(web({"type": "code.snapshot", "version": 1, "language": "python", "text": "def f(nums):\n    return nums\n"}))
         assert c.current().coded
+        c.current().started_at -= c.think_floor_s(c.current())        # (they have had the think floor on it: one floor for every way off a problem)
         await speak(run, "that's my answer")
         return c
 
@@ -3334,9 +3365,10 @@ def test_what_the_interviewer_has_put_on_screen_reaches_the_director_and_keeps_t
         await run.start(None)
         _on_problem(run, deps)
         item = run.conductor.current()
-        before = (run._limits_revealed(item), json.loads((await run._director_messages())[1]["content"][0]["text"])["on_screen"])
+        before = (run._limits_revealed(item), director_payload(await run._director_messages())["on_screen"])
+        run.conductor.reveal_asked_at = run.conductor.clock()        # (a reveal is only for the interviewer to call once they asked)
         await run.tools.execute(ToolCall(id="r1", name="reveal", arguments={"kind": "constraints"}), "1")
-        after = (run._limits_revealed(item), json.loads((await run._director_messages())[1]["content"][0]["text"])["on_screen"])
+        after = (run._limits_revealed(item), director_payload(await run._director_messages())["on_screen"])
         return before, after
 
     from app.interviewer.llm import ToolCall
@@ -3353,7 +3385,7 @@ def test_a_reveal_the_candidate_asked_for_is_already_on_its_way_in_the_directors
         await run.start(None)
         _on_problem(run, deps)
         run.conductor.on_reveal_request("constraints")
-        return json.loads((await run._director_messages())[1]["content"][0]["text"])["on_screen"]
+        return director_payload(await run._director_messages())["on_screen"]
 
     assert asyncio.run(go()) == {"problem-1": {"constraints_shown": True, "input_output_format_shown": False}}
 
@@ -3826,6 +3858,7 @@ def test_a_deep_dive_opening_that_moves_the_plan_by_its_words_still_covers_what_
             c.next_item("t")
         deps.workspace.cards["core-2"] = {"sections": []}
         c.current().coded = True
+        c.current().started_at -= c.think_floor_s(c.current())        # (they have also had the think floor on it: one floor for every way off a problem)
         c.items[c.index + 1:] = [i for i in c.items[c.index + 1:] if i.kind == "phase"]
         c.reserves.clear()
         await speak(run, "that's my solution")
@@ -4366,7 +4399,12 @@ def test_a_model_that_improvised_its_own_connecting_phrase_gets_no_second_bridge
         run.conductor.next_item("t")
         return await speak(run, "ready")
 
-    assert not any(x in LINES["bridge:first"] for x in asyncio.run(go()))
+    from app.interviewer.closing import announces_coding_now
+
+    # The model's own "let's get into the coding now" is held back (the plan is on the problem already: coding_again) and the run's bridge is said in its place:
+    # the candidate hears the move on once, never twice.
+    pieces = asyncio.run(go())
+    assert sum(announces_coding_now(x) for x in pieces) == 1 and sum(x in LINES["bridge:first"] for x in pieces) == 1
 
 
 def test_an_unplayed_turn_that_put_the_problem_up_is_not_re_armed_so_no_restatement_and_no_second_bridge():
@@ -4657,3 +4695,577 @@ def test_a_conduct_warning_pending_for_over_fifteen_seconds_is_dropped_as_stale_
 
     run, pieces = asyncio.run(go())
     assert not any(matches("conduct_warning", p) for p in pieces) and any(d["kind"] == "conduct_warning" for d in run.conductor.dropped)
+
+
+# ---- live round 03bc5a6f hardening (2026-12-10): endpointing by phase, empty cut-off turns, timings, proctor clock
+
+class _TunableSpeaker(FakeSpeaker):
+    def __init__(self) -> None:
+        super().__init__()
+        self.waits: list[float] = []
+
+    def set_endpointing_min_delay(self, seconds: float) -> None:
+        self.waits.append(seconds)
+
+
+def test_the_endpointing_wait_is_short_in_conversation_and_long_while_a_problem_is_current():
+    async def go():
+        run, _, _ = make([say("Hello.")], endpointing_conversation_s=0.5, endpointing_problem_s=1.5)
+        run.speaker = _TunableSpeaker()
+        await run.start(None)
+        run._sync_endpointing()
+        run._sync_endpointing()                                    # unchanged: not handed to the voice again
+        assert run.speaker.waits == [0.5]
+        while run.conductor.current().kind != "slot":
+            run.conductor.next_item("test")
+        run._sync_endpointing()
+        run._sync_endpointing()
+        assert run.speaker.waits == [0.5, 1.5]                     # 03bc5a6f: replies started on mid-thought pauses while they thought aloud
+        while run.conductor.current().kind == "slot":
+            run.conductor.next_item("test")
+        run._sync_endpointing()
+        return run.speaker.waits
+
+    assert asyncio.run(go()) == [0.5, 1.5, 0.5]
+
+
+def test_a_zero_problem_wait_or_a_speaker_without_the_hook_leaves_the_session_alone():
+    async def go():
+        run, _, _ = make([say("Hello.")], endpointing_problem_s=0.0)
+        run.speaker = _TunableSpeaker()
+        await run.start(None)
+        run._sync_endpointing()
+        plain, _, _ = make([say("Hello.")])
+        await plain.start(None)
+        plain._sync_endpointing()                                  # FakeSpeaker has no set_endpointing_min_delay: nothing happens, nothing raises
+        return run.speaker.waits
+
+    assert asyncio.run(go()) == []
+
+
+def test_the_run_hands_the_wait_to_the_voice_on_every_tick():
+    async def go():
+        run, _, _ = make([say("Hello.")])
+        run.speaker = _TunableSpeaker()
+        await run.start(None)
+        await run.tick()
+        return run.speaker.waits
+
+    assert asyncio.run(go()) == [0.5]
+
+
+def test_a_reply_with_no_words_and_no_tool_calls_is_not_an_interviewer_turn():
+    async def go():
+        run, deps, _ = make([say("Hello."), say(), say(), say(), say("Right, go on.")])
+        await run.start(None)
+        await speak(run)
+        text = "Can you explain how the interview is structured today?"
+        run.on_user_text(text)
+        out = [p async for p in run.reply(text)]
+        assert out == []
+        return run, deps
+
+    run, deps = asyncio.run(go())
+    assert [(t["seq"], t["speaker"]) for t in deps.store.turns] == [(1, "interviewer"), (2, "candidate")]      # nothing stored for the empty reply
+    assert [x["speaker"] for x in run.transcript] == ["interviewer", "candidate"]
+    assert run.seq == 3 and run.awaiting_audio is None            # its number is left as a gap, never handed out again (audit 2026-12-10; 03bc5a6f turns 72, 74, 76)
+
+
+def test_a_failed_reply_with_no_words_stays_on_record():
+    assert InterviewRun._empty_turn("", type("R", (), {"tool_calls": [], "spoken": [], "error": None, "blocked": []})(), True) is False
+    assert InterviewRun._empty_turn("", type("R", (), {"tool_calls": [{"name": "reveal"}], "spoken": [], "error": None, "blocked": []})(), False) is False
+    assert InterviewRun._empty_turn("", type("R", (), {"tool_calls": [], "spoken": [], "error": "boom", "blocked": []})(), False) is False
+    assert InterviewRun._empty_turn("Hi.", type("R", (), {"tool_calls": [], "spoken": ["Hi."], "error": None, "blocked": []})(), False) is False
+    assert InterviewRun._empty_turn("  ", type("R", (), {"tool_calls": [], "spoken": [], "error": None, "blocked": []})(), False) is True
+
+
+def test_a_fixed_warning_on_the_interviewers_own_turn_has_no_end_to_first_token_time():
+    """03bc5a6f seq 65: the window-switch warning is a fixed line, said at once, but its timing was measured from the candidate's last words, 10.6 s earlier."""
+    async def go():
+        run, deps, clock = make([say("Hello.")])
+        await run.start(None)
+        await speak(run)
+        run.on_user_text("Let me think about this for a moment.")
+        clock.advance(10)
+        await run.on_web_message(web({"type": "proctor.event", "kind": "window_blur", "weight": 1, "at": 1796908214266,
+                                      "counts": {"tab_changes": 0, "screen_changes": 1, "full_violations": 1}}))
+        pieces = [p async for p in run.reply(None)]
+        for _ in range(5):
+            await asyncio.sleep(0)
+        return deps, pieces
+
+    deps, pieces = asyncio.run(go())
+    warning = [t for t in deps.store.turns if t["speaker"] == "interviewer"][-1]
+    assert pieces and warning["end_to_first_token_ms"] is None
+
+
+def test_proctor_event_times_are_stored_in_seconds_like_the_conduct_ledger():
+    from app.interviewer.run import epoch_seconds
+
+    assert epoch_seconds(1796908214266) == 1796908214.266
+    assert epoch_seconds(1796908599.7) == 1796908599.7
+    assert epoch_seconds(12.0) == 12.0 and epoch_seconds(None) is None and epoch_seconds(True) is True
+
+    async def go():
+        run, deps, _ = make([say("Hello.")])
+        await run.start(None)
+        await run.on_web_message(web({"type": "proctor.event", "kind": "tab_hidden", "weight": 1, "at": 1796908214266,
+                                      "counts": {"tab_changes": 1, "screen_changes": 0, "full_violations": 0}}))
+        run.conductor.proctor.append({"kind": "away_cap", "weight": 0.0, "at": 1796908215000, "seen_at": 1.0})     # the conductor's own entries are in ms
+        await run._checkpoint()
+        return run, deps
+
+    run, deps = asyncio.run(go())
+    assert run.conductor.proctor[0]["at"] == 1796908214.266
+    assert [e["at"] for e in deps.store.runs["s1"]["checkpoint"]["proctor"]] == [1796908214.266, 1796908215.0]
+
+
+# ---------------------------------------------------------------- audit 2026-12-10: fix round 2 (voice trouble, finish, billing, windows, retries)
+
+
+class HangingSpeaker(FakeSpeaker):
+    async def wait_for_playout(self) -> None:
+        await asyncio.sleep(3600)
+
+
+class BrokenRoomWorkspace(FakeWorkspace):
+    async def send(self, body: dict) -> str:
+        raise RuntimeError("the room is gone")
+
+
+def test_a_voice_session_that_closes_unexpectedly_ends_the_round_as_technical():
+    async def go():
+        run, deps, _ = make([say("Hello.")], voice_debounce_s=0)
+        await run.start(None)
+        await speak(run)
+        run.on_voice_closed("error", "stt failed")
+        await asyncio.wait_for(run.finished.wait(), 1)
+        return deps
+
+    deps = asyncio.run(go())
+    assert [e[1] for e in deps.api.ended] == ["technical"]
+
+
+def test_our_own_session_shutdown_and_a_recoverable_error_end_nothing():
+    async def go():
+        run, deps, _ = make([say("Hello.")], voice_debounce_s=0)
+        await run.start(None)
+        await speak(run)
+        run.on_voice_closed("job_shutdown")
+        run.on_voice_closed("user_initiated")
+        run.on_voice_error("tts_error", True, "blip")
+        for _ in range(5):
+            await asyncio.sleep(0)
+        return run, deps
+
+    run, deps = asyncio.run(go())
+    assert not run.finishing and deps.api.ended == []
+
+
+def test_an_unrecoverable_error_the_voice_recovers_from_within_the_debounce_does_not_end_the_round():
+    async def go():
+        run, deps, clock = make([say("Hello.")], voice_debounce_s=0)
+        await run.start(None)
+        await speak(run)
+        run.on_voice_error("stt_error", False, "reset")
+        clock.advance(1)
+        run.on_user_transcript("hello there", False, clock())          # a transcript arrived: the speech-to-text is alive again
+        for _ in range(5):
+            await asyncio.sleep(0)
+        return run, deps
+
+    run, deps = asyncio.run(go())
+    assert not run.finishing and deps.api.ended == []
+
+
+def test_an_unrecoverable_error_with_no_sign_of_life_ends_the_round_as_technical():
+    async def go():
+        run, deps, _ = make([say("Hello.")], voice_debounce_s=0)
+        await run.start(None)
+        await speak(run)
+        run.on_voice_error("tts_error", False, "dead")
+        await asyncio.wait_for(run.finished.wait(), 1)
+        return deps
+
+    assert [e[1] for e in asyncio.run(go()).api.ended] == ["technical"]
+
+
+def test_speech_with_no_transcript_for_a_long_time_ends_the_round_after_one_fixed_line():
+    from app.interviewer.run import STT_DEAD_AFTER_S, STT_DEAD_LINE
+
+    async def go():
+        run, deps, clock = make([say("Hello.")])
+        await run.start(None)
+        await speak(run)
+        run.on_user_state("speaking")
+        for _ in range(int(STT_DEAD_AFTER_S // 5) + 2):
+            clock.advance(5)
+            await run.tick()
+        await asyncio.wait_for(run.finished.wait(), 1)
+        return run, deps
+
+    run, deps = asyncio.run(go())
+    assert run.speaker.said == [STT_DEAD_LINE] and [e[1] for e in deps.api.ended] == ["technical"]
+
+
+def test_a_transcript_resets_the_dead_speech_to_text_count():
+    async def go():
+        run, deps, clock = make([say("Hello.")])
+        await run.start(None)
+        await speak(run)
+        run.on_user_state("speaking")
+        for _ in range(30):
+            clock.advance(5)
+            run.on_user_transcript("still talking", False, clock())
+            await run.tick()
+        return run
+
+    assert not asyncio.run(go()).finishing
+
+
+def test_finish_records_the_run_and_tells_the_api_even_when_the_voice_hangs_and_the_room_is_gone(monkeypatch):
+    import app.interviewer.run as run_module
+
+    monkeypatch.setattr(run_module, "PLAYOUT_WAIT_S", 0.01)
+
+    async def go():
+        run, deps, _ = make([say("Hello.")])
+        deps.workspace = BrokenRoomWorkspace()
+        run.d = deps
+        await run.start(None)
+        run.speaker = HangingSpeaker()
+        await run.finish("technical")
+        return run, deps
+
+    run, deps = asyncio.run(go())
+    assert [e[1] for e in deps.api.ended] == ["technical"]
+    assert deps.store.runs["s1"]["end_reason"] == "technical" and run.finished.is_set()
+
+
+def test_finish_still_tells_the_api_when_the_store_fails():
+    class BadStore(MemoryStore):
+        async def finalize_run(self, session_id, patch):
+            raise RuntimeError("mongo down")
+
+    async def go():
+        run, deps, _ = make([say("Hello.")])
+        deps.store = BadStore()
+        run.d = deps
+        await run.start(None)
+        await run.finish("technical")
+        return deps
+
+    assert [e[1] for e in asyncio.run(go()).api.ended] == ["technical"]
+
+
+def test_an_exhausted_balance_ends_the_round_at_once_with_one_fixed_line_and_no_retries():
+    from app.interviewer.llm import LLMBillingError
+    from app.interviewer.run import BILLING_END_LINE
+
+    async def go():
+        run, deps, _ = make([say("Hello."), LLMBillingError("402 insufficient credits")] + [LLMBillingError("402")] * 6, voice_debounce_s=0)
+        await run.start(None)
+        await speak(run)
+        run.on_user_text("Can you explain how the interview is structured today?")
+        pieces = [p async for p in run.reply("Can you explain how the interview is structured today?")]
+        await asyncio.wait_for(run.finished.wait(), 2)
+        return run, deps, pieces
+
+    run, deps, pieces = asyncio.run(go())
+    assert run.speaker.said == [BILLING_END_LINE] and [e[1] for e in deps.api.ended] == ["technical"]
+    assert run._billing_down and run._small_checks_paused()           # the director and the checks make no further calls
+
+
+def test_a_billing_failure_is_told_from_a_blip_by_the_talkers_recorded_error():
+    from app.interviewer.talker import TurnResult
+
+    assert InterviewRun._billing_failure(TurnResult(error="LLMBillingError: 402")) is True
+    assert InterviewRun._billing_failure(TurnResult(attempts=[{"ok": False, "error": "LLMBillingError"}])) is True
+    assert InterviewRun._billing_failure(TurnResult(error="LLMUnavailable: timeout")) is False
+
+
+def test_the_small_checks_back_off_after_two_failures_in_a_row_and_a_success_resets():
+    async def go():
+        run, deps, clock = make([])
+        await run.start(None)
+        run._small_check_result(False, "LLMUnavailable: x")
+        assert not run._small_checks_paused()
+        run._small_check_result(True)
+        run._small_check_result(False, "LLMUnavailable: x")
+        assert not run._small_checks_paused()
+        run._small_check_result(False, "LLMUnavailable: x")
+        assert run._small_checks_paused()
+        clock.advance(60)
+        assert not run._small_checks_paused()
+
+    asyncio.run(go())
+
+
+def test_a_failed_director_run_is_paced_by_the_director_alone_and_only_a_refused_key_is_noted_by_the_run():
+    # One back-off mechanism (Director._failed); the run no longer counts director failures as small-check failures (round-2 review).
+    async def go():
+        run, deps, _ = make([], briefs=[RuntimeError("boom"), RuntimeError("boom")])
+        await run.start(None)
+        await run._on_director_failure("LLMUnavailable: a")
+        await run._on_director_failure("LLMUnavailable: b")
+        blip = (run._small_checks_paused(), run._billing_down)
+        await run._on_director_failure("LLMBillingError: 402")
+        return blip, run._billing_down
+
+    blip, billing = asyncio.run(go())
+    assert blip == (False, False) and billing is True
+
+
+def test_a_turn_whose_sentences_were_all_blocked_is_not_empty():
+    from app.interviewer.talker import TurnResult
+
+    blocked = TurnResult(blocked=[{"sentence": "x", "rule": "repeat"}])
+    assert InterviewRun._empty_turn("", blocked, False) is False
+    assert InterviewRun._empty_turn("", TurnResult(), False) is True
+
+
+def test_an_empty_turn_leaves_its_number_as_a_gap_and_a_blocked_turn_is_stored_unspoken_with_its_orders_kept():
+    async def go():
+        run, deps, _ = make([say("Hello.")])
+        await run.start(None)
+        await speak(run)
+        from app.interviewer.talker import TurnResult
+        from app.interviewer.conductor import Order
+
+        run.seq += 1
+        turn = run.seq
+        run.talker.last = TurnResult(blocked=[{"sentence": "Tell me the answer.", "rule": "repeat"}])
+        order = Order(kind="open_item", text="open it", at=run.d.clock()) if "at" in Order.__dataclass_fields__ else None
+        orders = [order] if order is not None else []
+        run.conductor.orders.extend(orders)
+        run._after_turn(turn, orders, run.conductor.current().item_id, run.d.clock(), False, [])
+        for _ in range(5):
+            await asyncio.sleep(0)
+        return run, deps, turn, orders
+
+    run, deps, turn, orders = asyncio.run(go())
+    stored = [t for t in deps.store.turns if t["seq"] == turn]
+    assert stored and stored[0]["spoken"] is False and stored[0]["blocked"]
+    assert all(not o.consumed for o in orders)             # nothing was said: nothing is spent
+
+
+def test_an_owed_answer_that_got_no_words_stays_owed_but_only_a_couple_of_times():
+    async def go():
+        run, deps, _ = make([say("Hello.")] + [[StreamEvent("done")]] * 6)
+        await run.start(None)
+        await speak(run)
+        text = "Can you explain how the interview is structured today?"
+        kept = []
+        for _ in range(3):
+            run.on_user_text(text)
+            [p async for p in run.reply(text)]
+            kept.append((run.unanswered is not None, run.conductor.reply_owed))
+        return kept
+
+    kept = asyncio.run(go())
+    assert kept[0] == (True, True)                         # nothing was said: still owed, the dead-air path retries
+    assert kept[-1] == (False, False)                      # bounded: a model that stays silent cannot loop forever
+
+
+def test_a_lagging_brief_applies_no_signal_and_no_plan_change_and_asks_for_one_rerun_only():
+    from app.interviewer.brief import Brief
+
+    async def go():
+        run, deps, _ = make([], briefs=[{"for_position": 0, "goal": "again"}, {"for_position": 0, "goal": "again2"}])
+        await run.start(None)
+        await run.director.idle()
+        run.conductor.candidate_turns += 3
+        item = run.conductor.current()
+        run.conductor.signals[item.item_id] = "strong"
+        run.brief, run.brief_for = {"goal": "newer"}, run.conductor.position
+        body = {"for_position": run.conductor.position, "goal": "old", "problem_signal": "struggling",
+                "plan_changes": [{"op": "wrap_up", "reason": "slow"}]}
+        before = len(deps.director_chat.calls)
+        await run._on_brief(Brief.model_validate(body), {"triggers": ["turns"], "stamp": 0})
+        await run.director.idle()
+        after_first = len(deps.director_chat.calls) - before
+        await run._on_brief(Brief.model_validate(body), {"triggers": ["turns"], "stamp": 0})      # a second lagging brief: no second re-run
+        await run.director.idle()
+        return run, deps, item, after_first, len(deps.director_chat.calls) - before
+
+    run, deps, item, after_first, reruns = asyncio.run(go())
+    assert run.conductor.signals[item.item_id] == "strong"
+    lagging = [b for b in deps.store.briefs if "outcome" in b and b["outcome"].get("lagging")]
+    assert len(lagging) == 2 and all(b["outcome"]["applied"] == [] for b in lagging)
+    # The first lagging brief asks for one re-run; the scripted brief that comes back is for a part the plan has left (position 0), so the stale path asks once
+    # more for the part now current (two calls). The second lagging brief asks for nothing: a re-run that is itself stale never asks again (no loop).
+    assert after_first == 2 and reruns == 2
+
+
+def test_a_turn_record_that_fails_to_store_is_tried_once_more():
+    class FlakyStore(MemoryStore):
+        fails = 1
+
+        async def append_turn(self, doc):
+            if self.fails:
+                self.fails -= 1
+                raise RuntimeError("blip")
+            await super().append_turn(doc)
+
+    async def go():
+        run, deps, _ = make([say("Hello.")], append_retry_s=0)
+        deps.store = FlakyStore()
+        run.d = deps
+        await run.start(None)
+        await speak(run)
+        for _ in range(10):
+            await asyncio.sleep(0)
+        return deps
+
+    assert [t["speaker"] for t in asyncio.run(go()).store.turns] == ["interviewer"]
+
+
+def test_a_turn_record_that_keeps_failing_is_logged_with_session_and_number(caplog):
+    class DeadStore(MemoryStore):
+        async def append_turn(self, doc):
+            raise RuntimeError("mongo down")
+
+    async def go():
+        run, deps, _ = make([], append_retry_s=0)
+        deps.store = DeadStore()
+        run.d = deps
+        await run._store_turn({"seq": 7})
+
+    with caplog.at_level("ERROR"):
+        asyncio.run(go())
+    assert "COULD NOT STORE TURN 7 of session s1" in caplog.text
+
+
+def test_a_failing_endpointing_change_is_tried_three_times_for_one_target_then_left_alone_until_it_changes():
+    class BadSetter(FakeSpeaker):
+        calls = 0
+
+        def set_endpointing_min_delay(self, seconds):
+            self.calls += 1
+            raise RuntimeError("no")
+
+    async def go():
+        run, _, _ = make([])
+        await run.start(None)
+        run.speaker = BadSetter()
+        for _ in range(8):
+            run._sync_endpointing()
+        return run.speaker.calls
+
+    assert asyncio.run(go()) == 3
+
+
+def test_long_code_reaches_the_talkers_view_as_a_window_with_true_line_numbers_and_a_marker():
+    async def go():
+        run, deps, _ = make([])
+        await run.start(None)
+        deps.workspace.lines = [f"line_{i} = {i}  # `note`\x00" for i in range(1, 2001)]
+        deps.workspace.code = {"language": "python", "version": 3, "text": "\n".join(deps.workspace.lines)}
+        view = run._view([], [])
+        return run, view, run._code_for_director()
+
+    run, view, director_code = asyncio.run(go())
+    code = view["code"]
+    assert len(code["lines"]) <= 305 and code["omitted"] > 1500 and sum(len(x) for x in code["lines"]) <= 13000
+    assert any("lines not shown" in x for x in code["lines"]) and None in code["numbers"]
+    assert code["lines"][0].startswith("line_1 = 1") and code["numbers"][0] == 1 and "`" not in "".join(code["lines"]) and "\x00" not in "".join(code["lines"])
+    assert "lines not shown" in director_code["text"] and len(director_code["text"]) <= 14500
+    assert director_code["text"].startswith("1| line_1 = 1") and "\n2000| line_2000 = 2000" in director_code["text"]       # the director's window carries the true numbers too
+    assert len(run.code_seen or deps_lines(run)) >= 1
+
+
+def deps_lines(run):
+    return run.d.workspace.code_lines()
+
+
+def test_short_code_is_shown_whole_and_numbered_from_one():
+    async def go():
+        run, deps, _ = make([])
+        await run.start(None)
+        deps.workspace.lines = ["a = 1", "b = 2"]
+        deps.workspace.code = {"language": "python", "version": 1, "text": "a = 1\nb = 2"}
+        return run._view([], [])["code"]
+
+    code = asyncio.run(go())
+    assert code["lines"] == ["a = 1", "b = 2"] and code["numbers"] == [1, 2] and code["omitted"] == 0
+
+
+def test_a_final_checkpoint_can_be_written_for_the_workers_shutdown_callback():
+    async def go():
+        run, deps, _ = make([say("Hello.")])
+        await run.start(None)
+        await speak(run)
+        deps.store.runs["s1"].pop("checkpoint", None)
+        await run.checkpoint_now()
+        return deps
+
+    assert "checkpoint" in asyncio.run(go()).store.runs["s1"]
+
+
+def test_a_reply_cut_before_its_first_word_is_kept_as_a_light_cut_in_entry_in_the_run_record_and_checkpoint():
+    """Round 1 stopped storing empty cut-off turns, which blinded tracecheck.cut_in_streak; the run now keeps {seq, at, ms_after_candidate} (round 2)."""
+    from tests.interviewer.fakes import FakeChat
+
+    class Slow(FakeChat):
+        async def stream(self, messages, tools=None, max_tokens=400):
+            self.calls.append(messages)
+            await asyncio.Event().wait()                       # never produces a word: the candidate speaks over it
+            yield None
+
+    async def go():
+        run, deps, _ = make([say("Hello.")])
+        await run.start(None)
+        await speak(run)
+        run.talker.chat = Slow()
+        text = "Can you explain how the interview is structured today?"
+        run.on_user_text(text)
+        task = asyncio.ensure_future(run.reply(text).__anext__())
+        for _ in range(5):
+            await asyncio.sleep(0)
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        for _ in range(5):
+            await asyncio.sleep(0)
+        await run.checkpoint_now()
+        return run, deps
+
+    run, deps = asyncio.run(go())
+    assert [t["seq"] for t in deps.store.turns] == [1, 2]                            # no turn stored for it
+    assert len(run.cut_ins) == 1 and run.cut_ins[0]["seq"] == 3 and run.cut_ins[0]["ms_after_candidate"] == 0
+    assert deps.store.runs["s1"]["cut_ins"] == run.cut_ins                           # in the checkpoint, so the trace of a real session sees it
+
+
+def test_a_restored_run_still_owes_the_answer_that_was_owed_at_the_crash():
+    async def go():
+        run, deps, _ = make([say("Hello.")])
+        await run.start(None)
+        await speak(run)
+        run.on_user_text("Can you explain how the interview is structured today?")     # heard, never answered
+        await run.checkpoint_now()
+        again, _, _ = make([])
+        again.d.store = deps.store
+        await again.start(deps.store.runs["s1"])
+        return again
+
+    again = asyncio.run(go())
+    assert again.conductor.reply_owed and again.unanswered == "Can you explain how the interview is structured today?"
+
+
+def test_a_candidate_turn_placed_as_thinking_aloud_still_wakes_the_director_when_it_is_new_evidence():
+    w = InterviewRun._worth_a_director_run
+    assert w("Okay so I take the first digit and then recurse on the rest of the string", "thinking_aloud")        # evidence: kept
+    assert not w("Hmm okay", "thinking_aloud") and not w("Given a string of digits return the number of ways to decode it", "reading_problem")
+    assert w("What happens on an empty array?", "to_interviewer") and not w("Hmm", None)
+
+
+def test_the_interviewers_name_is_wired_into_the_rule_check_so_hindi_muttering_that_names_it_is_for_it():
+    from app.interviewer.addressed import is_hindi_self_talk
+    run, _, _ = make([])
+    name = run._interviewer_name()
+    assert name and name == (run.d.blueprint.get("persona") or {}).get("name")
+    first = name.split(" ")[0]
+    assert not is_hindi_self_talk(f"{first} ek minute ruko, mujhe kuch sochna hai", interviewer_name=name)
+    assert is_hindi_self_talk("Theek hai toh ab kya karna padega isme", interviewer_name=name)

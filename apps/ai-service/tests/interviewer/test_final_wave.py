@@ -206,7 +206,7 @@ def test_the_director_clock_counts_granted_minutes():
     run, _, _ = make_run([])
     run.conductor.granted_s = 600
     msgs = asyncio.run(run._director_messages())
-    clock = __import__("json").loads(msgs[1]["content"][0]["text"])["clock"]
+    clock = __import__("app.interviewer.prompts", fromlist=["director_payload"]).director_payload(msgs)["clock"]
     assert clock["round_min"] == 70 and clock["left_min"] == 70
 
 

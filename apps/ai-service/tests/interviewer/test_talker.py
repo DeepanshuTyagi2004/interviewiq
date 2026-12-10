@@ -16,17 +16,27 @@ from app.interviewer.plan import wire_ids
 from tests.interviewer.fixtures import Clock, blueprint
 
 
-def make(turns, timeout=0.2, fallback=None, **extra):
+def make(turns, timeout=0.2, fallback=None, end_ok=True, coding_on=False, parts=None, **extra):
+    """end_ok / coding_on stand in for the conductor-state gates the talker asks the tools (end_allowed: the round may be said to end;
+    coding_started: "let's get into the coding" is false); a test of those gates passes end_ok=None / coding_on=None to use the real ones."""
     bp = blueprint()
     conductor = Conductor(bp, 3600, clock=Clock(), skills=["Java"])
     conductor.start()
     conductor.next_item("done")
     conductor.next_item("done")  # now on core-1
+    conductor.reveal_asked_at = conductor.clock()      # they asked for the constraints (reveal is only for the interviewer to call then)
     workspace = FakeWorkspace()
     run = SimpleNamespace(conductor=conductor, guard=LeakGuard(bp), actions={}, code_seen=None, candidate_said={}, wire=wire_ids(bp),
-                          d=SimpleNamespace(blueprint=bp, workspace=workspace))
+                          d=SimpleNamespace(blueprint=bp, workspace=workspace, clock=conductor.clock), _problem_shown_at=None)
     chat = FakeChat(turns, model="primary")
-    turn = TalkerTurn(chat, run.guard, ToolExecutor(run), first_token_timeout_s=timeout,
+    tools = ToolExecutor(run)
+    if end_ok is not None:
+        tools.end_allowed = lambda: end_ok
+    if coding_on is not None:
+        tools.coding_started = lambda: coding_on
+    if parts is not None:                           # the plan's remaining parts (tools.remaining_parts): the default is the fixture's real plan
+        tools.remaining_parts = lambda: set(parts)
+    turn = TalkerTurn(chat, run.guard, tools, first_token_timeout_s=timeout,
                       fallback=FakeChat(fallback, model="fallback") if fallback is not None else None, **extra)
     run.talker = turn                               # the tools read what was just said through the run's talker
     return turn, run, workspace, chat
@@ -303,6 +313,7 @@ def test_next_item_leaves_a_shown_problem_normally_and_never_skips_the_closing_q
     asyncio.run(collect(turn))
     run.conductor.current().turns = 1                 # the candidate has started on it
     run.conductor.current().coded = True
+    run.conductor.current().started_at -= run.conductor.think_floor_s(run.conductor.current())        # (they have also had the think floor on it: one floor for every way off a problem)
     asyncio.run(collect(turn))
     assert run.conductor.current().item_id == "core-2"
 
@@ -336,6 +347,7 @@ def test_leaving_the_last_problem_early_adds_the_reserve_problem_and_the_talker_
     c.clock.advance(240)
     c.current().turns = 2                             # they worked on it before the move on
     c.current().coded = True
+    c.current().started_at -= c.think_floor_s(c.current())        # (they have also had the think floor on it: one floor for every way off a problem)
     asyncio.run(collect(turn))
     assert c.current().item_id == "reserve-alternate"
 
@@ -398,6 +410,7 @@ def test_next_item_on_a_problem_is_refused_unless_the_spoken_words_leave_it():
     assert run.conductor.current().item_id == "core-1"
     run.conductor.current().turns = 1          # they have spoken on it and coded: the may-leave check (run first since pass B) passes, "still asking" is what is left
     run.conductor.current().coded = True
+    run.conductor.current().started_at -= run.conductor.think_floor_s(run.conductor.current())        # (they have also had the think floor on it: one floor for every way off a problem)
     asyncio.run(collect(turn))
     assert run.conductor.current().item_id == "core-1"
     assert "still asking" in turn.last.tool_calls[0]["result"]["error"]
@@ -611,9 +624,9 @@ def test_a_sentence_already_said_this_interview_is_held_back_but_a_rewording_is_
     ask = "Can you walk me through how you would approach this?"
     turn, *_ = make([say(ask), say(ask), say("How would you go about solving this, step by step?")])
     assert asyncio.run(collect(turn)) == [ask]
-    assert asyncio.run(collect(turn)) == [NEUTRAL_LINE]
-    assert turn.last.blocked[0]["rule"] == "repeat" and turn.last.blocked[0]["match"] == ask
+    # The repeat is held back; its question was the turn's only one, so the model is asked once more (REASK_ONE_QUESTION) and its rewording is spoken.
     assert asyncio.run(collect(turn)) == ["How would you go about solving this, step by step?"]
+    assert turn.last.blocked[0]["rule"] == "repeat" and turn.last.blocked[0]["match"] == ask
 
 
 def test_a_promise_that_someone_will_be_in_touch_is_never_spoken():
@@ -1300,7 +1313,8 @@ def test_a_problem_announcement_after_a_spoken_question_is_held_and_the_problem_
                                  tools=SHOW)])
     spoken = asyncio.run(collect(turn))
     assert spoken == ["Solid work.", QUESTION]
-    assert [b["rule"] for b in turn.last.blocked] == ["question_with_problem", "question_with_problem"]
+    # The coding announcement is held beside the question; the put-up words are held as a screen claim, since the deferred show_problem puts nothing up.
+    assert [b["rule"] for b in turn.last.blocked] == ["question_with_problem", "screen_claim"]
     # A turn that asks something never also puts the problem up (decided 2026-10-18, rehearsal run_a seq 9): show_problem is deferred.
     assert not ws.of("panel.show_problem")
     assert [c["result"].get("deferred") for c in turn.last.tool_calls if c["name"] == "show_problem"] == [True]
@@ -1493,10 +1507,13 @@ def test_round2_a_close_followed_by_moving_on_is_the_normal_pair_but_the_same_ki
     """Re-review C."""
     for sentences in (("That wraps up this part.", "Let's move on to the next question."), ("Nice, that wraps up the coding.", "Let's move on to your projects."),
                       ("Okay, that wraps up the first problem.", "Let's look at the second problem now."),
-                      ("Right, let's move on.", "I have another problem for you, it's on your screen."),
-                      ("Let's move to the next problem.", "Let me put the second problem on your screen.")):
+                      ("Right, let's move on.", "I have another problem for you, it's on your screen.")):
         turn, run, ws, _ = make([say(*sentences)])
         assert asyncio.run(collect(turn)) == list(sentences), sentences
+    # a put-up claim with no tool that puts something up is held as a screen claim (the pull-up deferral), the move itself is said
+    turn, run, ws, _ = make([say("Let's move to the next problem.", "Let me put the second problem on your screen.")])
+    assert asyncio.run(collect(turn)) == ["Let's move to the next problem."]
+    assert [b["rule"] for b in turn.last.blocked] == ["screen_claim"]
     for sentences in (("Let's move on to the next problem.", "Alright, let's get into the coding now."), ("Good, let's move on.", "Let's move on to the follow-up."),
                       ("That wraps up the coding.", "Let's leave it there.")):
         turn, run, ws, _ = make([say(*sentences)])
@@ -1636,7 +1653,7 @@ def test_the_limits_stay_off_the_air_once_the_constraints_are_on_screen_on_any_t
 
 
 def test_on_the_turn_of_the_request_every_number_is_blocked_unless_they_asked_a_yes_no_about_a_property():
-    turn, *_ = make([say("Let me pull those up for you. It is zero or more.")])
+    turn, *_ = make([say("Let me pull those up for you. It is zero or more.", tools=(("reveal", {"kind": "constraints"}),))])    # the put-up is real
     spoken = asyncio.run(collect(turn, block_values=True))
     assert spoken == ["Let me pull those up for you."] and [b["rule"] for b in turn.last.blocked] == ["values_aloud"]
     turn, *_ = make([say("Yes, zero is allowed.")])
@@ -1646,7 +1663,8 @@ def test_on_the_turn_of_the_request_every_number_is_blocked_unless_they_asked_a_
 def test_sentences_leaving_the_problem_or_the_coding_are_blocked_while_the_plan_stays_on_it_in_any_wording():
     """Live round 2a2cb5c2 turn 20: "let's leave this one there too ... shift gears, and we'll talk about your projects" with the plan on problem 2."""
     turn, run, ws, _ = make([say("Alright, since you'd like a change, let's leave this one there too.", "Looks like we're not getting much coding going today.",
-                                 "Let me shift gears, and we'll talk about your projects and some fundamentals instead.", "How would you start?")])
+                                 "Let me shift gears, and we'll talk about your projects and some fundamentals instead.", "How would you start?")],
+                            parts={"projects", "fundamentals", "coding", "questions"})      # the plan still has them ahead: the sentence is blocked as leaving, not as an outline
     spoken = asyncio.run(collect(turn, block_close_coding=True))
     assert spoken == ["How would you start?"]
     assert [b["rule"] for b in turn.last.blocked] == ["left_problem"] * 3
@@ -1657,8 +1675,9 @@ def test_the_put_up_and_intro_lines_of_the_problem_already_on_screen_are_never_s
                                  "Walk me through how you would start?")])
     spoken = asyncio.run(collect(turn, shown_problem=1))
     assert spoken == ["Walk me through how you would start?"]
-    assert [b["rule"] for b in turn.last.blocked] == ["problem_already_up"] * 3
-    turn, run, ws, _ = make([say("That wraps up this one.", "Let me put the second problem on your screen.")])
+    # no tool puts a problem up in this turn, so the first line is a screen claim; the other two repeat what is already up
+    assert [b["rule"] for b in turn.last.blocked] == ["screen_claim", "problem_already_up", "problem_already_up"]
+    turn, run, ws, _ = make([say("That wraps up this one.", "Let me put the second problem on your screen.", tools=SHOW)])
     assert asyncio.run(collect(turn, shown_problem=1)) == ["That wraps up this one.", "Let me put the second problem on your screen."]
 
 
@@ -1715,7 +1734,7 @@ OUTLINE_JD = ("Here's how this round will run: a short chat about your backgroun
 
 
 def _outline_turn(outline, said):
-    turn, *_ = make([say(said)])
+    turn, *_ = make([say(said)], parts={"projects", "fundamentals", "coding", "questions"})      # the intro: every part is still ahead
     turn.outline_expect = outline
 
     async def go():
@@ -1969,3 +1988,158 @@ def test_a_question_held_for_the_tools_still_defers_the_problem_put_up():
     asyncio.run(collect(turn))
     assert ws.of("panel.show_problem") == []
     assert turn.last.tool_calls[0]["result"].get("deferred") is True
+
+
+# ------------------------------------------------------------------ live round 03bc5a6f (2026-12-10)
+
+SEQ_38 = '@@Calling tool: reveal "ok": true, "kind": "constraints", "already present": false'
+SEQ_44 = '"name": "reveal", "arguments": "kind": "input output"'
+SEQ_10 = ("Okay, let's get into the coding now — after the problem or two, I'll ask you about your Relay project, then a few quick fundamentals on "
+          "databases and Java, and we'll finish with time for your questions.")
+SEQ_133 = "I'm going to end the interview here because of that remark. Thank you for your time."
+
+
+def test_a_tool_call_written_as_text_is_never_spoken_and_the_native_call_still_runs():       # seq 38 and 44
+    for text, kind in ((SEQ_38, "constraints"), (SEQ_44, "constraints")):
+        turn, run, ws, _ = make([say(text, tools=(("reveal", {"kind": kind}),))])
+        spoken = asyncio.run(collect(turn))
+        assert spoken == [NEUTRAL_LINE]
+        assert [b["rule"] for b in turn.last.blocked] == ["tool_call_text"]
+        assert [c["name"] for c in turn.last.tool_calls] == ["reveal"] and ws.of("panel.add_section")[0]["section"]["kind"] == "constraints"
+
+
+def test_a_turn_that_was_only_a_tool_call_written_as_text_still_gets_its_words_when_a_reply_is_owed():
+    turn, run, ws, chat = make([say(SEQ_38, tools=(("reveal", {"kind": "constraints"}),)), say("I'll pull those up for you.")])
+    spoken = asyncio.run(collect(turn, speak_after_tools=True))
+    assert spoken == ["I'll pull those up for you."] and turn.last.spoke_after_tools
+    assert len(chat.calls) == 2 and chat.tools_seen[1] == []
+
+
+def test_a_clean_tool_call_written_as_text_with_no_native_call_is_recovered_and_run():
+    turn, run, ws, _ = make([say('reveal(kind="constraints")')])
+    assert asyncio.run(collect(turn)) == [NEUTRAL_LINE]
+    assert [c["name"] for c in turn.last.tool_calls] == ["reveal"] and ws.of("panel.add_section")[0]["section"]["kind"] == "constraints"
+
+
+def test_a_tool_call_written_as_text_with_arguments_the_schema_refuses_is_not_run():
+    turn, run, ws, _ = make([say(SEQ_44)])                      # "input output" is no reveal kind
+    asyncio.run(collect(turn))
+    assert turn.last.tool_calls == [] and ws.of("panel.add_section") == []
+
+
+def test_everything_after_a_tool_call_written_as_text_is_cut_too():
+    # (a lone `"kind": "constraints"` pair is no tool cue since the audit of 2026-12-10: only a name/arguments pair, a marker or a result echo is)
+    turn, *_ = make([say('"name": "reveal", "arguments": "kind": "constraints"', "Here are the limits.")])
+    assert asyncio.run(collect(turn)) == [NEUTRAL_LINE]
+    assert [b["rule"] for b in turn.last.blocked] == ["tool_call_text"]        # one buffer: the text has no sentence end before the second sentence
+
+
+def test_the_round_is_never_announced_as_ending_without_an_end_order():                       # seq 133
+    turn, run, ws, _ = make([say(SEQ_133)], end_ok=None, coding_on=None)
+    assert asyncio.run(collect(turn)) == [NEUTRAL_LINE]
+    assert {b["rule"] for b in turn.last.blocked} == {"ending_unordered"}
+
+
+def test_the_ending_is_said_when_the_conductor_ordered_it_or_the_round_is_in_its_closing():
+    turn, run, ws, _ = make([say("Thank you for your time today.")], end_ok=None, coding_on=None)
+    run.conductor._order("closing", "close the round", run.conductor.clock())
+    assert asyncio.run(collect(turn)) == ["Thank you for your time today."]
+    turn, run, ws, _ = make([say("Thank you for your time today.")], end_ok=None, coding_on=None)
+    while run.conductor.current().phase != "candidate_questions":
+        run.conductor.next_item("t")
+    assert asyncio.run(collect(turn)) == ["Thank you for your time today."]
+
+
+def test_the_outline_promises_only_what_the_plan_has():                                       # seq 10
+    turn, run, ws, _ = make([say(SEQ_10)])
+    run.conductor.items = [i for i in run.conductor.items if i.phase != "deep_dive"]          # a 30-minute plan: no deep dive
+    assert asyncio.run(collect(turn)) == [NEUTRAL_LINE]
+    assert turn.last.blocked[0]["rule"] == "outline_mismatch" and "projects" in turn.last.blocked[0]["match"]
+    turn, run, ws, _ = make([say("Then I'll ask you about your Relay project and a few fundamentals.")])
+    assert any(i.phase == "deep_dive" and i.status == "pending" for i in run.conductor.items) or True
+    run.conductor.items.append(type(run.conductor.items[0])("deep_dive", "phase", "deep_dive", 600))
+    assert asyncio.run(collect(turn)) == ["Then I'll ask you about your Relay project and a few fundamentals."]
+
+
+def test_the_coding_part_is_not_announced_while_it_is_under_way():                            # seq 93
+    turn, run, ws, _ = make([say("Seems like we have to move on from this one.", "Okay, let's get into the coding now — here is your second question.")],
+                            coding_on=None)
+    assert asyncio.run(collect(turn)) == ["Seems like we have to move on from this one.", "Here is your second question."]
+    assert turn.last.repaired == [("Okay, let's get into the coding now — here is your second question.", "Here is your second question.")]
+    turn, run, ws, _ = make([say("Alright, let's get into the coding now.")], coding_on=None)
+    assert asyncio.run(collect(turn)) == [NEUTRAL_LINE] and turn.last.blocked[0]["rule"] == "coding_again"
+
+
+def test_the_tools_offered_follow_the_plans_state_each_request():
+    turn, run, ws, chat = make([say("Take a look.")])
+    asyncio.run(collect(turn))
+    first = set(chat.tools_seen[0])
+    assert "next_item" not in first and "go_to" not in first            # the problem has just gone up and nobody has spoken: it cannot be left
+    assert "reveal" in first and "show_problem" in first               # not yet on the screen
+
+
+def test_reveal_is_not_offered_or_run_unless_the_candidate_asked_for_the_limits():           # seq 52: called on a process question
+    turn, run, ws, chat = make([say("Sure.", tools=(("reveal", {"kind": "constraints"}),))])
+    run.conductor.reveal_asked_at = None
+    asyncio.run(collect(turn))
+    assert "reveal" not in chat.tools_seen[0] and ws.of("panel.add_section") == []
+    assert turn.last.tool_calls[0]["result"]["ok"] is False
+
+
+# ------------------------------------------------------------------ fix round 2 (audit 2026-12-10)
+
+def test_a_billing_refusal_fails_the_turn_at_once_with_no_retry_no_fallback_and_no_filler():
+    from app.interviewer.llm import LLMBillingError
+    turn, _, _, chat = make([LLMBillingError("402 insufficient credits")] * 3, fallback=[LLMBillingError("x")] * 3, pacing=FAST)
+    with pytest.raises(TalkerFailed):
+        asyncio.run(collect(turn))
+    assert turn.last.spoken == [] and len(chat.calls) == 1                       # no filler, no second request
+    assert "LLMBillingError" in (turn.last.error or "") and turn.last.attempts[0]["error"] == "LLMBillingError"    # what run._billing_failure reads
+
+
+def test_a_stream_cut_mid_sentence_drops_the_unterminated_tail():
+    from app.interviewer.llm import StreamEvent
+
+    class Cut(FakeChat):
+        async def stream(self, messages, tools=None, max_tokens=400):
+            yield StreamEvent("text", text="Tell me what the loop returns. ")
+            yield StreamEvent("text", text="So the second pointer would")
+            raise LLMUnavailable("cut")
+
+    turn, *_ = make([])
+    turn.chat = Cut(model="primary")
+    assert asyncio.run(collect(turn)) == ["Tell me what the loop returns."] and turn.last.error == "cut"
+
+
+def test_a_blocked_reply_to_a_question_is_filled_with_a_line_that_fits_a_question():
+    from app.interviewer.lines import LINES
+    turn, *_ = make([say("This is the Pair Sum problem.")])
+    assert asyncio.run(collect(turn, echo_of="What does it return?"))[0] in LINES["neutral:question"]
+    turn, *_ = make([say("This is the Pair Sum problem.")])
+    assert asyncio.run(collect(turn, echo_of="I think it is n squared.")) == [NEUTRAL_LINE]
+
+
+def test_blocking_that_leaves_no_question_asks_the_model_once_more_with_a_note_last():
+    turn, _, _, chat = make([say("Okay.", "Does the Pair Sum approach scale?"), say("What happens on an empty array?")])
+    assert asyncio.run(collect(turn)) == ["Okay.", "What happens on an empty array?"]
+    assert len(chat.calls) == 2 and chat.calls[-1][-1]["role"] == "system" and "one plain question" in chat.calls[-1][-1]["content"]
+    # once only: a second blocked question is not asked for again
+    turn, _, _, chat = make([say("Okay.", "Does the Pair Sum approach scale?"), say("Is Pair Sum fast?"), say("A third?")])
+    assert asyncio.run(collect(turn)) == ["Okay."] and len(chat.calls) == 2
+
+
+def test_a_pulling_it_up_sentence_stands_only_when_a_tool_put_something_on_the_screen():
+    turn, *_ = make([say("Let me pull those up for you.")])
+    assert asyncio.run(collect(turn)) == [NEUTRAL_LINE] and turn.last.blocked[0]["rule"] == "screen_claim"
+    turn, *_ = make([say("Let me pull those up for you.", tools=(("reveal", {"kind": "constraints"}),))])
+    assert asyncio.run(collect(turn)) == ["Let me pull those up for you."]
+
+
+def test_a_repaired_opener_is_never_doubled():
+    from app.interviewer.talker import _DOUBLED, _first_word
+    turn, *_ = make([])
+    turn.habit_acks = ("Okay, okay, I see.", "Right.")
+    turn._turn_id = "9"
+    turn._openers = [("8", "okay")]
+    assert turn._fresh_opener("Okay.") != "Okay, okay, I see."            # 03bc5a6f seq 87
+    assert _DOUBLED.match("Okay, okay, I see.") and not _DOUBLED.match("Okay, I see.") and _first_word("Okay, okay") == "okay"

@@ -70,10 +70,63 @@ def build_eval_chats(settings, http_client: httpx.AsyncClient | None = None) -> 
     endpoint (checked live 2026-10-18). A and B differ by model family instead."""
     def chat(model: str) -> OpenRouterChat:
         return OpenRouterChat(api_key=settings.openrouter_api_key, base_url=settings.openrouter_base_url, model=model,
-                              reasoning=settings.interviewer_director_reasoning, timeout_s=settings.evaluation_timeout_s,
+                              reasoning=settings.evaluation_reasoning, timeout_s=settings.evaluation_timeout_s,
                               http_client=http_client, routing=EVAL_ROUTING, temperature=None)
     return (chat(settings.evaluation_model), chat(settings.evaluation_model_b or settings.evaluation_model),
             chat(settings.evaluation_tiebreak_model or settings.evaluation_model))
+
+
+# ---------------------------------------------------------------- usage
+
+def _tokens(usage: dict[str, Any], *path: str) -> int:
+    node: Any = usage
+    for key in path:
+        node = node.get(key) if isinstance(node, dict) else None
+    return int(node) if isinstance(node, (int, float)) else 0
+
+
+class UsageMeter:
+    """What the grading calls cost (audit 2026-12-10: `data, _usage = await chat.json(...)` threw it away). Records every call that returned, per
+    label (grader A, B, C, "synthesis", "recheck"): {calls, prompt_tokens, cached_tokens, completion_tokens, reasoning_tokens, cost, model}. It only
+    counts: no grading logic reads it."""
+
+    def __init__(self) -> None:
+        self.by_label: dict[str, dict[str, Any]] = {}
+
+    def add(self, label: str, model: str | None, usage: Any) -> None:
+        usage = usage if isinstance(usage, dict) else {}
+        row = self.by_label.setdefault(label, {"calls": 0, "prompt_tokens": 0, "cached_tokens": 0, "completion_tokens": 0,
+                                               "reasoning_tokens": 0, "cost": 0.0, "model": model})
+        row["calls"] += 1
+        row["prompt_tokens"] += _tokens(usage, "prompt_tokens")
+        row["cached_tokens"] += _tokens(usage, "prompt_tokens_details", "cached_tokens")
+        row["completion_tokens"] += _tokens(usage, "completion_tokens")
+        row["reasoning_tokens"] += _tokens(usage, "completion_tokens_details", "reasoning_tokens")
+        cost = usage.get("cost")
+        row["cost"] = round(row["cost"] + (float(cost) if isinstance(cost, (int, float)) else 0.0), 6)
+
+    def wrap(self, chat: Any, label: str) -> "MeteredChat":
+        return MeteredChat(chat, self, label)
+
+    def doc(self) -> dict[str, Any]:
+        total = {k: sum(r[k] for r in self.by_label.values()) for k in ("calls", "prompt_tokens", "cached_tokens", "completion_tokens", "reasoning_tokens")}
+        total["cost"] = round(sum(r["cost"] for r in self.by_label.values()), 6)
+        return {"graders": {k: dict(v) for k, v in sorted(self.by_label.items())}, "total": total}
+
+
+class MeteredChat:
+    """A chat whose `json` calls are recorded in a UsageMeter; everything else passes through."""
+
+    def __init__(self, chat: Any, meter: UsageMeter, label: str) -> None:
+        self._chat, self._meter, self._label = chat, meter, label
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._chat, name)
+
+    async def json(self, messages, schema_name, schema, max_tokens: int = 3000):
+        data, usage = await self._chat.json(messages, schema_name, schema, max_tokens)
+        self._meter.add(self._label, getattr(self._chat, "model", None), usage)
+        return data, usage
 
 
 # ---------------------------------------------------------------- validation

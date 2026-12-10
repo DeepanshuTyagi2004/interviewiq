@@ -11,6 +11,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from app.interviewer.predicates import echo_stems
 from app.interviewer.closing import (asks_for_constraints, asks_for_format, asks_for_help, asks_for_hint, asks_to_change_problem, asks_to_explain,
                                      awaiting_answer)
 
@@ -117,8 +118,96 @@ def asks_inside_readout(text: str) -> bool:
     return bool(is_ask_cue(t) or "?" in t or any(_WH_START.match(c) for c in _clauses(t)) or _ASK_IN_READOUT.search(t))
 
 
+# Romanised-Hindi talk (audit 2026-12-10, 03bc5a6f seq 25, 79-80): a candidate who thinks aloud in Hindi-English ("Theek hai, toh kya batana hai ismein?")
+# was answered because anything after an interviewer question counted as an answer. A HEURISTIC, deliberately a small word list: function words and very common
+# verbs only, and never a word that is also ordinary English ("to", "do", "me", "main", "so", "the", "hi"). A short list under-matches rather than over-matches;
+# a miss falls through to the old rules, so it can only add silence for talk that is mostly Hindi and addresses nobody.
+HINDI_WORDS = frozenset("""
+hai hain tha thi hoga hogi honge hua hui hue raha rahe rahi rahenge kya toh nahi nahin nhi bhai bhaiya yaar theek thik aur woh vo ye yeh isko isme ismein iska iski iske
+isne usko usme usmein uska uski uske kar karo kare karna karne kiya liye baad pehle phir abhi ab matlab acha accha achha haan agar bhi ka ki ke ko mein kuch koi
+kaise kyun kyu kaun kitna kitne wala wali wale padega padegi likhna likh batana bolna bol bolta dekh dekhna dekhenge sakte sakta sakti chahiye utha laga banda apne apna
+wagairah magar lekin waise ruk jao teri tera meri mera hamare hum mujhe humko isliye kyunki sab bahut zyada thoda
+kis pe na se tak kab kahan jab yahan wahan itna itni itne jitna
+""".split())
+# Words that are Hindi AND ordinary English ("to", "hi", "me", "do", "main"): not in HINDI_WORDS, but counted as Hindi in a sentence that already has two plain Hindi words
+# ("drawing mode to bahut hi crazy hai": 03bc5a6f seq 64).
+_AMBIGUOUS_HINDI = frozenset("to hi me do main".split())
+# Self-directed English filler ("Okay okay that's fine", "right", "hmm", "yeah", "not an issue"): it neither adds to nor dilutes the Hindi share, and an English sentence made
+# of nothing else asks and tells nothing (03bc5a6f seq 41: "Usko bolna chahie. Okay okay that's fine." was answered).
+_FILLER_PHRASE = re.compile(r"\bnot an issue\b|\bthat(?:'s| is) (?:fine|ok|okay|good|right|true)\b|\bno (?:problem|worries)\b", re.I)
+_FILLER_TOKENS = frozenset("""okay ok oky alright right hmm hm hmmm mm mmm mhm umm um uh er ah oh yeah yes yep yup fine so well sure cool nice good great hi
+that's thats that it's its is just""".split())
+# Words aimed at the interviewer: "you", "please", "sir", "aap ..." ("aapne itna sab bola, toh usmein koi response nahi aayega", seq 22: a remark about what they said, kept addressed:
+# an extra check-in is cheaper than a missed question), "can I". A mostly-Hindi sentence that has one still goes to the model/gate.
+_ADDRESSES_INTERVIEWER = re.compile(
+    r"\b(?:you|your|you're|please|pls|sir|ma'?am|madam|interviewer|aap\w*|tum\w*|bata(?:iye|ao|o)|bata (?:sakte|sakti)|dijiye|karo na)\b|\b(?:can|could|may|should|shall) (?:i|we)\b",
+    re.I)
+# An English sentence that TELLS the interviewer what they will do ("I will use a hash map"): kept addressed even in a mostly-Hindi utterance.
+_TELLS = re.compile(r"\b(?:let me|i(?:'ll| will| would| can| think| want| need)|i'd|we (?:can|could|should|will))\b", re.I)
+HINDI_SHARE = 0.4
+_SENTENCE_SPLIT = re.compile(r"(?<=[.?!])\s+")
+
+
+def _tokens(text: str) -> list[str]:
+    return re.findall(r"[a-z']+", _FILLER_PHRASE.sub(" ", (text or "").lower()))
+
+
+def _content_tokens(text: str) -> list[str]:
+    """The words of the text without the self-directed filler (okay, right, hmm, yeah, fine, so, "that's fine", "not an issue")."""
+    return [w for w in _tokens(text) if w not in _FILLER_TOKENS]
+
+
+def _hindi_share(text: str) -> tuple[float, int]:
+    """(Hindi share of the content tokens, Hindi count): filler tokens neither count nor dilute."""
+    words = _content_tokens(text)
+    hindi = sum(1 for w in words if w in HINDI_WORDS)
+    if hindi >= 2:
+        hindi += sum(1 for w in words if w in _AMBIGUOUS_HINDI)
+    return (hindi / len(words) if words else 0.0), hindi
+
+
+def _filler_only(sentence: str) -> bool:
+    return not _content_tokens(sentence)
+
+
+def _follows_their_question(text: str, last_line: str) -> bool:
+    """A Hindi-English utterance straight after the interviewer's question whose own English content words are the question's words answers it ("Constraints
+    wagairah dekh rahenge" after "any questions about the constraints?"): not muttering. A Hindi question with no address word and no such overlap is thinking aloud."""
+    if not (last_line or "").rstrip().endswith("?"):
+        return False
+    english = " ".join(w for w in _content_tokens(text) if w not in HINDI_WORDS and w not in _AMBIGUOUS_HINDI)
+    return bool(echo_stems(english) & echo_stems(last_line))
+
+
+def is_hindi_self_talk(text: str, *, interviewer_name: str = "", last_line: str = "") -> bool:
+    """Mostly romanised-Hindi words (>= HINDI_SHARE of the content words, at least two), with nothing aimed at the interviewer: no "you/please/sir", no "aap" in a question
+    or request, no name, no request (a hint, a different problem...), no English question of three words or more and no English sentence that tells them something.
+    Self-directed English filler ("okay okay that's fine", "right", "hmm") is taken out first and judged per sentence: a Hindi sentence followed by a filler-only English one
+    is still self-talk. After the interviewer's question, words that answer it in content are an answer (`last_line`). See the comment on HINDI_WORDS: a heuristic."""
+    t = text or ""
+    share, hindi = _hindi_share(t)
+    if hindi < 2 or share < HINDI_SHARE:
+        return False
+    if _ADDRESSES_INTERVIEWER.search(t) or is_strong_request(t, reveal=False) or _follows_their_question(t, last_line):
+        return False
+    name = (interviewer_name or "").strip().split(" ")[0].lower()
+    if name and re.search(rf"\b{re.escape(name)}\b", t.lower()):
+        return False
+    for sentence in _SENTENCE_SPLIT.split(t.strip()):
+        if _filler_only(sentence):
+            continue                           # "Okay okay that's fine.": says nothing to anyone
+        if _ADDRESSES_INTERVIEWER.search(sentence):
+            return False
+        words = _content_tokens(sentence)
+        english = _hindi_share(sentence)[0] < 0.25
+        asks = sentence.rstrip().endswith("?") or bool(_YES_NO_START.match(sentence.strip().lower()) or _WH_START.match(sentence.strip().lower()))
+        if english and len(words) >= 3 and (asks or _TELLS.search(sentence)):
+            return False                       # an English question (or something told to them) inside it: that one may be for the interviewer
+    return True
+
+
 def classify_by_rules(text: str, *, last_line: str, reading: bool, typing: bool, ask_armed: bool, on_problem: bool = True,
-                      volume: str | None = None) -> Addressed | None:
+                      volume: str | None = None, interviewer_name: str = "") -> Addressed | None:
     """Place an utterance by rule, in order of certainty; `None` means the rules cannot tell. A question or a request is never placed as
     thinking aloud or reading (an extra check-in is cheaper than a missed question): anything carrying a cue goes to the model unless it is a plain ask.
     On a problem (decided 2026-10-21, live round 3e574171) a filler-only utterance ("Hmm"), words that are the problem's own text with no ask in them,
@@ -126,6 +215,8 @@ def classify_by_rules(text: str, *, last_line: str, reading: bool, typing: bool,
     `volume` ("quiet" | "normal" | "loud" | None) only ever adds the quiet rule: a loud utterance is never placed by it."""
     if ask_armed or QUICK_QUESTION.search(text):
         return "to_interviewer"
+    if is_hindi_self_talk(text, interviewer_name=interviewer_name, last_line=last_line):
+        return "thinking_aloud"            # before "answers the last question": mostly-Hindi muttering after a question is not the answer (03bc5a6f seq 25, 79-80)
     if on_problem and not is_strong_request(text, reveal=False):
         if _FILLER_ONLY.match(text or ""):
             return "thinking_aloud"

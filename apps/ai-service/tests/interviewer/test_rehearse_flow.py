@@ -108,3 +108,7 @@ def test_a_scripted_run_gives_the_candidate_a_distinct_first_name_rahul_by_defau
 
 def test_the_record_keeps_whether_each_problem_was_coded():
     assert "coded" in rehearse.ITEM_FIELDS
+
+
+def test_the_record_keeps_each_parts_clock_and_the_directors_signals_for_the_2026_12_10_checks():
+    assert {"max_seconds", "started_at", "ended_at", "hint_step"} <= set(rehearse.ITEM_FIELDS)

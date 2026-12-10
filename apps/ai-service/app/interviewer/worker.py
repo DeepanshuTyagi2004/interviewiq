@@ -24,6 +24,7 @@ from app.interviewer.agent import (InterviewerAgent, LiveKitSpeaker, Placeholder
                                    wire_session_events)
 from app.interviewer.api_client import ApiClient
 from app.interviewer.keyterms import stt_keyterms
+from app.interviewer.director import default_gap
 from app.interviewer.llm import build_chats
 from app.interviewer.loudness import CandidateLoudness, watch_loudness
 from app.interviewer.protocol import WORKSPACE_TOPIC, agent_message
@@ -177,7 +178,8 @@ def build_stt(settings: Settings, context: dict[str, Any], blueprint: dict[str, 
         except Exception:  # noqa: BLE001 - recognition still works without them
             logger.warning("stt keyterms rejected; continuing without them", exc_info=True)
     if uses_sarvam_stt(settings):
-        return sarvam.STTRealtime(language="en-IN", api_key=settings.sarvam_api_key, stream_type=settings.sarvam_stt_stream_type,
+        return sarvam.STTRealtime(language=settings.sarvam_stt_language, mode=settings.sarvam_stt_mode, api_key=settings.sarvam_api_key,
+                                  stream_type=settings.sarvam_stt_stream_type,
                                   vad_min_silence_ms=settings.sarvam_stt_min_silence_ms,
                                   prompt=("Names and terms in this conversation: " + ", ".join(terms) + ".") if terms else None)
     options: dict[str, Any] = dict(model="nova-3", language="en-IN", api_key=settings.deepgram_api_key, mip_opt_out=settings.deepgram_mip_opt_out)
@@ -312,11 +314,16 @@ async def entrypoint(ctx: JobContext) -> None:
         run = InterviewRun(RunDeps(blueprint=blueprint, context=context, talker_chat=talker, director_chat=director,
                                    workspace=bridge, api=api, store=store, first_token_timeout_s=hedge_s,
                                    fallback_chat=talker_fallback, pacing=pacing,
-                                   addressed_mode=settings.addressed_check))
+                                   addressed_mode=settings.addressed_check,
+                                   endpointing_conversation_s=settings.interviewer_endpointing_min_delay_seconds,
+                                   endpointing_problem_s=settings.interviewer_endpointing_problem_delay_seconds,
+                                   director_gap=default_gap))
         if settings.interviewer_warm_up and hasattr(talker, "warm_up"):
             warm = TalkerWarmUp(talker, run.prefix, TOOLS)
             warm.start()                                  # the interviewer is early: the candidate's browser says hello later
             warm.start_when(run.candidate_in_room)
+        if settings.interviewer_warm_up:
+            run.start_director_warm_up()                  # the director's ~12k-token round-stable prefix, so its first brief is not cold (03bc5a6f: 27.9 s)
         voice = tts_voice(settings, blueprint.get("persona"))
         session = AgentSession(
             stt=build_stt(settings, context, blueprint),
@@ -325,6 +332,18 @@ async def entrypoint(ctx: JobContext) -> None:
             turn_handling=build_turn_handling(settings),
         )
         run.speaker = LiveKitSpeaker(session, ctx)
+
+        async def _on_job_shutdown(reason: str = "") -> None:
+            # A redeploy, a stop or the dev watchdog ends the job mid-round: write one last checkpoint so the next worker resumes from it. The page has no
+            # "reconnecting" message in the protocol (protocol.py, mirrored by apps/web/features/interview-live/protocol/messages.ts), so none is sent.
+            # LiveKit gives shutdown callbacks about 10 s, so the write is bounded.
+            try:
+                await asyncio.wait_for(run.checkpoint_now(), 5.0)
+                logger.info("job shutdown (%s): final checkpoint written for session %s", reason, session_id)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("job shutdown: final checkpoint failed for session %s: %s", session_id, exc)
+
+        ctx.add_shutdown_callback(_on_job_shutdown)
         if not watch_turn_detector():
             logger.warning("the turn detector's scores are not reachable in this livekit version: turns will not record them")
         wire_session_events(session, run)
@@ -359,9 +378,11 @@ async def entrypoint(ctx: JobContext) -> None:
                 await end_without_round(outcome, ctx=ctx, run=run, api=api, session_id=session_id)
                 return
             clock.mark("begin")
+            lifecycle.mark_round_active(settings.interviewer_agent_name, session_id)     # the dev watchdog must not stop the worker mid-round
             ticker = asyncio.create_task(run.tick_forever())
             await run.finished.wait()
         finally:
+            lifecycle.clear_round_active(settings.interviewer_agent_name, session_id)
             if ticker is not None:
                 ticker.cancel()
             await session.aclose()
@@ -396,8 +417,8 @@ def main() -> None:
         _lock = lifecycle.single_instance(settings.interviewer_agent_name)    # held until this process ends
     except lifecycle.AlreadyRunning as exc:
         raise SystemExit(f"interviewer worker: {exc}") from None
-    lifecycle.start_watchdog(settings.interviewer_stop_when_down)
     name = settings.interviewer_agent_name
+    lifecycle.start_watchdog(settings.interviewer_stop_when_down, round_active=lambda: lifecycle.round_active(name))
     lifecycle.clear_ready(name)                 # a marker left by an earlier run is not this worker's
     atexit.register(lifecycle.clear_ready, name)
     server = AgentServer.from_server_options(build_worker_options(settings))

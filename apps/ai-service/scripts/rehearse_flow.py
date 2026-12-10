@@ -60,7 +60,8 @@ from app.interviewer.tracecheck import check_expectations, check_record, style_m
 
 SCENARIOS = ["unplanned_topic", "intro_covers_projects", "wanders_off", "unplanned_resume_opener"]
 FLOW = {"go_to", "skip_goal", "open_thread", "close_thread"}
-ITEM_FIELDS = ("item_id", "slot_id", "kind", "phase", "status", "ended_by", "must", "origin", "title", "why", "parent", "style", "turns", "coded")
+ITEM_FIELDS = ("item_id", "slot_id", "kind", "phase", "status", "ended_by", "must", "origin", "title", "why", "parent", "style", "turns", "coded",
+               "max_seconds", "started_at", "ended_at", "hint_step")      # the clock, timebox and hint step: problem_left_early, false_time_up, move_on_without_hint
 
 
 def relayout(blueprint: dict[str, Any], shape_id: str) -> dict[str, Any]:
@@ -90,10 +91,11 @@ def record_of(run: Any, blueprint: dict[str, Any]) -> dict[str, Any]:
             "clock_start": SimClock.START, "change_requests": dict(run.conductor.change_requests), "gave_up_items": sorted(run.conductor.gave_up_items), "plan_changes": list(run.conductor.plan_changes), "blueprint": blueprint,
             "arc": [(a["phase"], a.get("timebox_mins"), a.get("style", "")) for a in blueprint["arc"]],
             "probes": [str(p.get("prompt") or "") for p in (blueprint.get("personalization") or {}).get("resume_probes") or []],
-            "turns": store.turns, "briefs": store.briefs,
+            "turns": store.turns, "briefs": store.briefs, "cut_ins": list(run.cut_ins),
             "items": [{k: getattr(i, k) for k in ITEM_FIELDS} for i in run.conductor.items],
             "flow_log": run.conductor.flow_log, "follow_ups": run.conductor.follow_ups, "dropped": run.conductor.dropped, "end_reason": run.conductor.end_reason,
-            "promises": dict(run.conductor.promises)}
+            "promises": dict(run.conductor.promises),
+            "signals": dict(run.conductor.signals), "extensions": dict(run.conductor.extensions)}
 
 
 def attach_realism(blueprint: dict[str, Any], seed: int, profile_projects: list[str] | None = None) -> dict[str, Any]:
@@ -504,19 +506,14 @@ def cmd_compare(args: argparse.Namespace) -> int:
 
 
 async def _session_record(session_id: str) -> dict[str, Any]:
-    """A real session's stored turns, wrapped like a rehearsal record (the plan's parts and flow log from its last checkpoint)."""
+    """A real session's stored turns, wrapped like a rehearsal record (the plan's parts, clock, signals and flow log from its last checkpoint): the one
+    wrapper `python -m app.interviewer.trace` uses."""
     from app.config import get_settings
     from app.db import mongo
-    from app.interviewer.store import MongoStore
+    from app.interviewer.trace import load_session_record
     await mongo.connect(get_settings())
     try:
-        store = MongoStore()
-        run = await store.load_run(session_id) or {}
-        checkpoint = run.get("checkpoint") or {}
-        return {"shape_id": run.get("shape_id", "classic"), "turns": await store.turns(session_id), "briefs": await store.briefs(session_id),
-                "items": checkpoint.get("items") or [], "flow_log": checkpoint.get("flow_log") or [],
-                "follow_ups": checkpoint.get("follow_ups") or {}, "end_reason": run.get("end_reason"), "promises": checkpoint.get("promises"),
-                "board_summary": (run.get("mirror") or {}).get("board_summary") or ""}
+        return await load_session_record(session_id) or {}
     finally:
         await mongo.close()
 

@@ -16,6 +16,7 @@ SIMILAR = 0.9      # word-level similarity from which a sentence is the same thi
 _WORD = re.compile(r"[a-z0-9]+")
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 # What fills an empty turn when everything the talker said was held back: always a question, rotated so it never repeats back to back.
+QUESTION_LINES = LINES["neutral:question"]     # the fill when the candidate's last turn asked something: never "How would you approach that?" at a question
 NEUTRAL_LINES = LINES["neutral"]      # the pool (lines.py): drawn at random with no repeat in the round when the run gives a picker, else rotated
 # The line that puts a problem up is the same every time on purpose ("Here's your second question. Give it a read, ..."): never a repeat.
 REPEATABLE = re.compile(r"\bgive it a read\b|^here(?:['\u2019]s| is) your (?:first|second|third|fourth) question\b", re.IGNORECASE)
@@ -28,6 +29,11 @@ GO_AHEAD_LINE = LINES["go_ahead"][0]
 GO_AHEAD_GAP = 3         # turns between two "Sure, go ahead." fallbacks: in between, silence
 LOOP_SHARED = 2          # content words two questions share for the later one to be the earlier one asked again
 LOOP_AT = 2              # earlier questions a new one must repeat (so it would be the third ask) before it is held back
+
+
+def _asked_something(text: str) -> bool:
+    """Some sentence of the candidate's turn is a question (ends in "?")."""
+    return any(x.rstrip("\"')\u201d ").endswith("?") for x in _SENTENCE_END.split((text or "").strip()) if x)
 
 
 def _topic_words(text: str) -> set[str]:
@@ -54,6 +60,7 @@ class SaidTracker:
     def __init__(self) -> None:
         self._said: list[Said] = []
         self._neutral = 0
+        self._neutral_q = 0
         self._go_ahead_at: int | None = None     # how many turns had been said when "Sure, go ahead." was last used
         self.lines: LinePicker | None = None     # the round's picker (the run sets it): the wordings of the fallback lines are drawn from it
 
@@ -123,6 +130,14 @@ class SaidTracker:
                 return None
             self._go_ahead_at = turns
             return self.lines.pick("go_ahead") if self.lines is not None else GO_AHEAD_LINE
+        if _asked_something(candidate_text):
+            # They asked a question and every sentence of the reply was held back: a prompt for MORE from them is a non sequitur (3e574171: "How would
+            # you approach that?" four times after their questions), so ask them to put it once more. Same no-repeat rule as the neutral pool.
+            if self.lines is not None:
+                return self.lines.pick("neutral:question")
+            line = QUESTION_LINES[self._neutral_q % len(QUESTION_LINES)]
+            self._neutral_q += 1
+            return line
         if self.lines is not None:
             return self.lines.pick("neutral")
         line = NEUTRAL_LINES[self._neutral % len(NEUTRAL_LINES)]

@@ -32,7 +32,7 @@ def test_build_stt_gives_sarvam_the_keyterms_as_its_prompt_and_deepgram_as_keyte
     from app.interviewer import worker
     monkeypatch.setattr(worker, "stt_keyterms", lambda context, blueprint: ["Deepanshu", "Relay"])
     base = dict(interviewer_stt_keyterms=True, sarvam_api_key="v", sarvam_stt_stream_type="balanced", sarvam_stt_min_silence_ms=None,
-                deepgram_api_key="d", deepgram_mip_opt_out=True)
+                sarvam_stt_mode="codemix", sarvam_stt_language="en-IN", deepgram_api_key="d", deepgram_mip_opt_out=True)
     s = worker.build_stt(SimpleNamespace(**base, interviewer_stt_provider="sarvam"), {}, {})
     assert isinstance(s, sarvam.STTRealtime) and s._opts.language == "en-IN" and s._opts.stream_type == "balanced"
     assert s._opts.prompt == "Names and terms in this conversation: Deepanshu, Relay."
@@ -40,6 +40,19 @@ def test_build_stt_gives_sarvam_the_keyterms_as_its_prompt_and_deepgram_as_keyte
     assert isinstance(d, deepgram.STT)
     quiet = worker.build_stt(SimpleNamespace(**{**base, "interviewer_stt_keyterms": False}, interviewer_stt_provider="sarvam"), {}, {})
     assert quiet._opts.prompt is None
+
+
+def test_build_stt_passes_the_sarvam_mode_and_language_settings_and_defaults_to_codemix():
+    """The candidate speaks Hinglish: codemix keeps English words in English inside Hindi speech (03bc5a6f). The plugin's own default was transcribe."""
+    from app.config import Settings
+    from app.interviewer import worker
+    assert Settings.model_fields["sarvam_stt_mode"].default == "codemix" and Settings.model_fields["sarvam_stt_language"].default == "en-IN"
+    base = dict(interviewer_stt_keyterms=False, sarvam_api_key="v", sarvam_stt_stream_type="fast", sarvam_stt_min_silence_ms=500,
+                deepgram_api_key="d", deepgram_mip_opt_out=True, interviewer_stt_provider="sarvam")
+    default = worker.build_stt(SimpleNamespace(**base, sarvam_stt_mode="codemix", sarvam_stt_language="en-IN"), {}, {})
+    assert default._opts.mode == "codemix" and default._opts.language == "en-IN" and default._opts.vad_min_silence_ms == 500
+    other = worker.build_stt(SimpleNamespace(**base, sarvam_stt_mode="transcribe", sarvam_stt_language="hi-IN"), {}, {})
+    assert other._opts.mode == "transcribe" and other._opts.language == "hi-IN"
 
 
 def test_cannot_start_is_best_effort_it_tells_the_browser_and_deletes_the_room_even_if_the_api_fails():
@@ -260,7 +273,7 @@ class _Ctx:
     def __init__(self):
         self.sent, self.deleted, self.shutdowns = [], 0, []
         participant = type("P", (), {"send_text": self._send})()
-        self.room = type("R", (), {"local_participant": participant})()
+        self.room = type("R", (), {"local_participant": participant, "name": "room-s1"})()
 
     async def _send(self, text, topic=""):
         self.sent.append(text)

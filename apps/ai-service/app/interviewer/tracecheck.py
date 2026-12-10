@@ -18,7 +18,7 @@ from app.interviewer.closing import (abandons_problem, asks_for_introduction, cl
                                      opens_topic_while_coding, problem_line_part, says_duration, ends_with_goodbye, asks_format_check, gives_outline, is_farewell, leaks_tool_call, asks_for_questions,
                                      needs_no_reply, outline_areas, outline_mismatch as spoken_outline_mismatch, promises_to_return, says_planned_later, says_starting_to_code,
                                      refusal_points, starts_coding)
-from app.interviewer.conductor import CHANGE_CAP, MAX_DEFERRED, MAX_THREADS, PROMISED_PREFIX, SKIP_NOTICE, ask_intent, asks_again, last_question, promise_covered, asked_question
+from app.interviewer.conductor import MIN_THINK_FRACTION, MIN_THINK_S, CHANGE_CAP, MAX_DEFERRED, MAX_THREADS, PROMISED_PREFIX, SKIP_NOTICE, PROCESS_QUESTION, ask_intent, asks_again, last_question, promise_covered, asked_question
 from app.interviewer.guard import LeakGuard
 from app.interviewer.lines import LINES, _norm, SAFETY_KEYS, SCREEN_WARNING_KEYS, contains, matches, matches_any, ordinal_of
 from app.interviewer.run import LINE_CHECK_REPLY
@@ -56,6 +56,12 @@ def _each_turn(record: dict[str, Any], check: str, bad: Callable[[str], str | No
     return out
 
 
+def _neutral_filler(sentence: str) -> bool:
+    """A neutral fill line, except the "neutral:question" sub-pool ("Could you put that question once more?"): that is a re-ask for a question they asked, not a
+    filler said into their silence (round-2 review)."""
+    return matches("neutral", sentence) and not matches("neutral:question", sentence)
+
+
 def _typing(turn: dict[str, Any]) -> bool:
     return "typed line" in str((turn.get("activity") or {}).get("text") or "")
 
@@ -84,8 +90,13 @@ def internal_id_spoken(record: dict[str, Any]) -> list[Finding]:
     return _each_turn(record, "internal_id", lambda text: m.group(0) if (m := INTERNAL_ID.search(text)) else None)
 
 
+# A tool call or result written as text: the shared guard's cue (closing.leaks_tool_call), plus a backstop of its own over the record that reads JSON-ish
+# keys ("name": ..., "ok": true) and the "@@Calling tool" marker (03bc5a6f seq 38 and 44; the check then looked only for the log_turn arguments and found nothing).
+TOOL_TEXT_BACKSTOP = re.compile(r"\"\s*(?:name|arguments|ok|kind|result|tool)\s*\"\s*:|@@\s*call|\bcalling tool\b", re.IGNORECASE)
+
+
 def tool_call_spoken(record: dict[str, Any]) -> list[Finding]:
-    return _each_turn(record, "tool_call_spoken", lambda text: text[:80] if leaks_tool_call(text) else None)
+    return _each_turn(record, "tool_call_spoken", lambda text: text[:80] if leaks_tool_call(text) or TOOL_TEXT_BACKSTOP.search(text) else None)
 
 
 def format_confirmation(record: dict[str, Any]) -> list[Finding]:
@@ -111,8 +122,8 @@ def third_reask(record: dict[str, Any]) -> list[Finding]:
     out, streak, last_ask, last_intent, last_item = [], 0, "", "", ""
     probes = [str(p) for p in record.get("probes") or []]
     for t in _spoken(record):
-        if t.get("interrupted") or t.get("error"):
-            continue                                # a turn that was cut off or failed never reached the candidate whole
+        if t.get("interrupted") or t.get("error") or t.get("spoken") is False:
+            continue                                # a turn that was cut off, failed or never played never reached the candidate whole
         if any((c.get("result") or {}).get("ok") for c in t.get("tool_calls") or []):
             streak, last_ask, last_intent, last_item = 0, "", "", ""
         ask = last_question(t.get("text") or "")
@@ -177,8 +188,8 @@ def surplus_farewells(record: dict[str, Any]) -> list[dict[str, Any]]:
         if t.get("speaker") == "candidate":
             answering = ends_with_goodbye(text)
             continue
-        if t.get("speaker") != "interviewer":
-            continue
+        if t.get("speaker") != "interviewer" or t.get("spoken") is False:
+            continue                   # a turn that never played was not a farewell the candidate heard (03bc5a6f seq 133, then the real ending at 137)
         if is_farewell(text):
             if answering and not reply:
                 reply = True
@@ -222,7 +233,7 @@ def filler_after_start(record: dict[str, Any]) -> list[Finding]:
             started = starts_coding(t.get("text") or "") or announces_next_step(t.get("text") or "")
             continue
         sentences = [x for x in SENTENCES.split((t.get("text") or "").strip()) if x]
-        if started and sentences and all(matches("neutral", x) for x in sentences):
+        if started and sentences and all(_neutral_filler(x) for x in sentences):
             out.append(_finding("filler_after_start", t["seq"], f"said {sentences[0]!r} after they started coding"))
         started = False
     return out
@@ -528,7 +539,7 @@ def style_metrics(record: dict[str, Any]) -> dict[str, Any]:
         verdicts += ACKNOWLEDGES(sentences[0])
         echoed += echoes(sentences[0], heard)
         blocked += bool(t.get("blocked"))
-        fillers += sum(matches("neutral", x) for x in sentences)
+        fillers += sum(_neutral_filler(x) for x in sentences)
     rate = lambda n: round(n / spoken, 3) if spoken else 0.0  # noqa: E731
     return {"verdict_rate": rate(verdicts), "echo_rate": rate(echoed), "blocked_rate": rate(blocked), "filler_lines": fillers,
             "minutes_before_first_problem": None if first_problem is None else round(first_problem, 1)}
@@ -1108,12 +1119,348 @@ def repeated_opener(record: dict[str, Any]) -> list[Finding]:
     return out
 
 
+# ------------------------------------------------------------------ the 2026-12-10 round (03bc5a6f) checks
+# Every failure of that live round as a named finding. The record a real session gives (`app.interviewer.trace.session_record`) carries the
+# items with their clock (`started_at`, `ended_at`, `max_seconds`, `hint_step`), `signals`, `gave_up_items`, `extensions` and `plan_changes`
+# from the run's last checkpoint; a record without them (the older rehearsals) only switches off the checks that need them.
+WARN = "warn"
+FLOW_TOOLS = frozenset({"next_item", "go_to", "show_problem", "give_hint", "close_thread", "open_thread", "skip_goal", "flag_conduct"})
+TIME_UP_WORDS = re.compile(r"\btime(?:\s+(?:on|for)\s+[^.?!,;]{0,30}?)?(?:\s+(?:is|was|has|had))?(?:'s)?\s+(?:up|over|out|run out|ran out)\b|\bout of time\b|\bno (?:more )?time (?:left|remaining)\b", re.IGNORECASE)
+END_ANNOUNCED = re.compile(r"\b(?:i'?m|i am|i'?ll|i will|we'?re|we are|let'?s|going to|gonna)\s+(?:going to\s+|gonna\s+)?(?:end|ending|stop|stopping|conclude|concluding|close|closing|wrap(?:ping)? up)\b"
+                           r"[^.?!]{0,40}\b(?:interview|round|session|call|conversation|here|now)\b|\b(?:ending|closing)\s+(?:the|this)\s+(?:interview|round|session)\b", re.IGNORECASE)
+END_ORDERS = frozenset({"end", "wrap_up_now"})
+PLACEHOLDER_TEXT = re.compile(r"^\W*(?:ignored|none|null|nil|undefined|nan|n/?a|placeholder|redacted|todo|empty|no (?:text|speech|transcript))\W*$", re.IGNORECASE)
+SAME_QUESTION_ASKS = 3          # the same question asked this many times on one part (the conductor drops it at the third ask; the fourth is third_reask)
+SAME_QUESTION_OVERLAP = 0.5     # shared share of the content words of two questions that makes them one
+CANDIDATE_ASK_GRACE = 2         # interviewer turns that may pass before a direct question of the candidate must have been answered
+CUT_INS_MAX = 4                 # empty, interrupted interviewer turns in a round beyond which the turn-taking is broken
+CUT_IN_GAP_S = 0.05             # an interviewer reply that starts this soon after a candidate turn started cuts into their sentence
+BRIEFS_PER_MINUTE_MAX = 8       # director briefs inside any 60 s (03bc5a6f ran 10 in a minute, mostly the same instruction again)
+BRIEF_LATENCY_MAX_MS = 20000    # a brief this slow arrives after the moment it was about (03bc5a6f: 27 902 ms)
+_STOP_WORDS = frozenset("that this what when where which with from have will would could should there going does your about like just they them then than into also "
+                        "here were been being some very much more most only still then okay yeah right sure mean means thing things kind".split())
+_ANSWER_OPENERS = re.compile(r"^\W*(?:(?:okay|ok|all right|alright|mm+|hmm|right|well|so)\b\W*)?(?:yes|yeah|yep|no|nope|sure|of course|absolutely|please do|go ahead|correct|that'?s (?:right|fine|correct)|you can|you may|go for it)\b", re.IGNORECASE)
+_ASKS_ME = re.compile(r"\b(?:you|your|yours|interview|interviewer|can i|can we|may i|could i|should i|shall i|do i|am i|are we)\b", re.IGNORECASE)
+_WH = re.compile(r"\b(?:what|how|why|when|where|which|who|can|could|will|would|should|do|does|did|is|are|am|may|shall)\b", re.IGNORECASE)
+
+
+def _slot_items(record: dict[str, Any]) -> list[dict[str, Any]]:
+    return [i for i in record.get("items") or [] if i.get("kind") == "slot"]
+
+
+def _item_seconds(item: dict[str, Any]) -> float | None:
+    start, end = item.get("started_at"), item.get("ended_at")
+    return float(end) - float(start) if start is not None and end is not None else None
+
+
+def _leaving_turn(record: dict[str, Any], item: dict[str, Any]) -> dict[str, Any] | None:
+    """The interviewer turn that left the part: the last one on it that moved on, else the last one on it."""
+    on = [t for t in _spoken(record) if t.get("item_id") == item.get("item_id")]
+    moved = [t for t in on if any(c.get("name") in ("next_item", "go_to") and (c.get("result") or {}).get("ok") for c in t.get("tool_calls") or [])]
+    return (moved or on or [None])[-1]
+
+
+def _was_given_up_or_swapped(record: dict[str, Any], item: dict[str, Any]) -> bool:
+    return item.get("item_id") in (record.get("gave_up_items") or []) or bool(GAVE_UP_OR_MOVED.search(str(item.get("ended_by") or "")))
+
+
+def _time_is_up(record: dict[str, Any], item: dict[str, Any], seconds: float) -> bool:
+    return seconds >= float(item.get("max_seconds") or 0) + float((record.get("extensions") or {}).get(item.get("item_id"), 0)) - 1.0
+
+
+def _wrap_pending(record: dict[str, Any], turn: dict[str, Any] | None) -> bool:
+    return any(o.get("kind") == "wrap_up_now" for o in (turn or {}).get("orders") or [])
+
+
+def problem_left_early(record: dict[str, Any]) -> list[Finding]:
+    """A problem left before its think floor (max(8 min, 60 % of its timebox), capped at the timebox: the conductor's `think_floor_s`) with no
+    give-up, swap, time-up, wrap-up or solved (strong) signal to free it. 03bc5a6f seq 93: a 15 min problem left at 460 s, the director's move_on passed
+    because typed code skipped the only floor check."""
+    out = []
+    for item in _slot_items(record):
+        seconds = _item_seconds(item)
+        if item.get("status") != "done" or seconds is None or not item.get("max_seconds"):
+            continue
+        floor = min(max(MIN_THINK_S, MIN_THINK_FRACTION * float(item["max_seconds"])), float(item["max_seconds"]))
+        turn = _leaving_turn(record, item)
+        if seconds >= floor - 1.0 or _was_given_up_or_swapped(record, item) or _time_is_up(record, item, seconds) or _wrap_pending(record, turn) \
+                or (record.get("signals") or {}).get(item["item_id"]) == "strong":
+            continue
+        out.append(_finding("problem_left_early", (turn or {}).get("seq", 0), f"{item['item_id']} left after {int(seconds)} s of its {int(floor)} s think floor "
+                                                                            f"(timebox {int(item['max_seconds'])} s), ended by {str(item.get('ended_by'))[:70]!r}"))
+    return out
+
+
+def _hint_on(record: dict[str, Any], item: dict[str, Any]) -> bool:
+    return int(item.get("hint_step") or 0) > 0 or any(c.get("name") == "give_hint" and (c.get("result") or {}).get("ok")
+                                                      for t in _spoken(record) if t.get("item_id") == item.get("item_id") for c in t.get("tool_calls") or [])
+
+
+def move_on_without_hint(record: dict[str, Any]) -> list[Finding]:
+    """A problem left because the candidate struggled (the director's read, or a move_on that came from it) with no hint ever given on it, and
+    not because they gave up or its time was up. A real interviewer nudges before closing a problem (03bc5a6f problem 1: hint_step 0 throughout)."""
+    out = []
+    for item in _slot_items(record):
+        seconds = _item_seconds(item)
+        if item.get("status") != "done" or seconds is None or _was_given_up_or_swapped(record, item) or _time_is_up(record, item, seconds) \
+                or (record.get("signals") or {}).get(item["item_id"]) != "struggling" or _hint_on(record, item):
+            continue
+        turn = _leaving_turn(record, item)
+        if not _wrap_pending(record, turn):
+            out.append(_finding("move_on_without_hint", (turn or {}).get("seq", 0), f"{item['item_id']} left as a struggle after {int(seconds)} s and no hint was given on it", WARN))
+    return out
+
+
+def false_time_up(record: dict[str, Any]) -> list[Finding]:
+    """The words that leave a problem (the turn, the next_item reason, the part's ended_by) say its time is up when it was not: elapsed under its timebox
+    plus any extension, and no wrap-up pending. 03bc5a6f seq 93: "problem 1 time is up" at 460 s of 900."""
+    out = []
+    for item in _slot_items(record):
+        seconds = _item_seconds(item)
+        if item.get("status") != "done" or seconds is None or _time_is_up(record, item, seconds) or _was_given_up_or_swapped(record, item):
+            continue
+        turn = _leaving_turn(record, item)
+        if _wrap_pending(record, turn):
+            continue
+        claims = [str(item.get("ended_by") or ""), (turn or {}).get("text") or "", *(str((c.get("arguments") or {}).get("reason") or "") for c in (turn or {}).get("tool_calls") or [])]
+        claim = next((m.group(0) for c in claims if (m := TIME_UP_WORDS.search(c))), None)
+        if claim:
+            out.append(_finding("false_time_up", (turn or {}).get("seq", 0), f"said {claim!r} for {item['item_id']} after {int(seconds)} s of {int(item['max_seconds'])} s"))
+    return out
+
+
+def end_announced_without_end(record: dict[str, Any]) -> list[Finding]:
+    """An interviewer turn that says the round is ending with no end order in its orders, while the round goes on: a threat nobody backs. warn when the
+    sentence never reached the candidate, fail when it was played (03bc5a6f seq 133, unplayed, after the candidate swore at themselves)."""
+    out, last = [], max((t["seq"] for t in record.get("turns") or []), default=0)
+    wrap_items = {i.get("item_id") for i in record.get("items") or [] if i.get("phase") == "wrap_up"}
+    for t in _spoken(record):
+        text = t.get("text") or ""
+        if not END_ANNOUNCED.search(text) or any(o.get("kind") in END_ORDERS for o in t.get("orders") or []) or t.get("item_id") in wrap_items or t["seq"] >= last:
+            continue
+        out.append(_finding("end_announced_without_end", t["seq"], f"announced the end of the round with no end order and the round went on: {text[:80]!r}",
+                            WARN if t.get("spoken") is False else "fail"))
+    return out
+
+
+def _content_words(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z]{4,}", (text or "").lower()) if w not in _STOP_WORDS}
+
+
+def same_question_repeated(record: dict[str, Any]) -> list[Finding]:
+    """The same question asked SAME_QUESTION_ASKS times or more on one part, in whatever words, with no tool move between (03bc5a6f seq 115-127: "what does
+    one call return" four times to a candidate who was on the right road). third_reask only counts the conductor's own re-ask rule and fires on the
+    fourth; this one groups questions by shared content words as well, plays no favourites with turns that were cut off or never played, and skips a
+    re-ask the candidate requested."""
+    out, group, item, asked_to_repeat = [], [], None, False
+    heard_since: dict[str, bool] = {}
+    for t in record.get("turns") or []:
+        if t.get("speaker") == "candidate":
+            asked_to_repeat = asked_to_repeat or bool(REPEAT_REQUEST.search(t.get("text") or ""))
+            continue
+        if t.get("speaker") != "interviewer" or t.get("spoken") is False:
+            continue                                # an ask the candidate could not have heard (never played) is not a repeat (round-2 review)
+        if any((c.get("result") or {}).get("ok") for c in t.get("tool_calls") or []):
+            group, item = [], None
+        ask = last_question(t.get("text") or "")
+        if ask is None:
+            continue
+        if t.get("item_id") != item:
+            group, item = [], t.get("item_id")
+        same = any(asks_again(ask, t["text"], prev, "", "") or _same_words(ask, prev) for _, prev in group)
+        if same and asked_to_repeat:
+            asked_to_repeat = False
+            continue
+        asked_to_repeat = False
+        if group and not same:
+            group = []
+        group.append((t["seq"], ask))
+        if len(group) == SAME_QUESTION_ASKS:
+            out.append(_finding("same_question_repeated", t["seq"], f"asked the same question {len(group)} times on {item} (seq {', '.join(str(s) for s, _ in group)}): {ask[:70]!r}"))
+    return out
+
+
+def _same_words(a: str, b: str) -> bool:
+    x, y = _content_words(a), _content_words(b)
+    return min(len(x), len(y)) >= 3 and len(x & y) / min(len(x), len(y)) >= SAME_QUESTION_OVERLAP
+
+
+def _candidate_ask(turn: dict[str, Any]) -> str | None:
+    """The question in a candidate turn that is aimed at the interviewer: it asks (a "?" and an English question word), the speech check did not read it
+    as thinking aloud or reading, and it says "you", "the interview" or the like or the speech check read it as for the interviewer."""
+    text = turn.get("text") or ""
+    result = (turn.get("addressed") or {}).get("result")
+    if result in ("thinking_aloud", "reading_problem", "reading"):
+        return None
+    for s in reversed(SENTENCES.split(text.strip())):
+        if s.rstrip().endswith("?") and len(s.split()) >= 4 and _WH.search(s) and (result == "to_interviewer" or _ASKS_ME.search(s)):
+            return s
+    return None
+
+
+ANSWER_TOOLS = frozenset({"reveal", "add_section", "highlight_statement", "give_hint", "show_problem"})
+
+
+def _answer_route(turn: dict[str, Any], ask: str = "") -> bool:
+    """The turn answered through an order or a tool rather than by echoing the question's words: an answer_question order that this turn took, a section or reveal
+    that worked, or the change/refusal flow (a candidate question about the problem or a request for another one). Replaces the old _PROBLEM_MATERIAL
+    condition: whether the question was about the problem does not matter, the interviewer's route does (round-2 review)."""
+    if any(o.get("kind") in ("answer_question", "decline_request", "reveal_request", "explain_request", "keep_problem", "hint_request") for o in turn.get("orders") or []):
+        return True
+    if turn.get("change_decision"):
+        return True
+    if PROCESS_QUESTION.search(ask):
+        return False        # a reveal is no answer to "how does this interview end" (03bc5a6f seq 51: reveal called, the question left standing)
+    return any(c.get("name") in ANSWER_TOOLS and (c.get("result") or {}).get("ok") for c in turn.get("tool_calls") or [])
+
+
+def candidate_question_unanswered(record: dict[str, Any]) -> list[Finding]:
+    """A direct question from the candidate to the interviewer that the next CANDIDATE_ASK_GRACE spoken interviewer turns do not answer: no word of it in
+    the reply, no yes/no/sure opening, no reveal or section for a question about the problem. 03bc5a6f seq 51, 59 and 61 ("how will this interview end")."""
+    out, turns = [], record.get("turns") or []
+    for n, t in enumerate(turns):
+        if t.get("speaker") != "candidate" or (ask := _candidate_ask(t)) is None:
+            continue
+        replies = [r for r in turns[n + 1:] if r.get("speaker") == "interviewer" and ((r.get("text") or "").strip() or _answer_route(r, ask))][:CANDIDATE_ASK_GRACE]
+        if not replies:
+            continue
+        words = _content_words(" ".join(s for s in SENTENCES.split(t["text"]) if s.rstrip().endswith("?")))
+        if any(_ANSWER_OPENERS.match(r.get("text") or "") or (words & _content_words(r.get("text") or "")) or _answer_route(r, ask) for r in replies):
+            continue
+        out.append(_finding("candidate_question_unanswered", t["seq"], f"asked {ask[:70]!r} and the next {len(replies)} interviewer turn(s) did not answer it"))
+    return out
+
+
+def cut_in_streak(record: dict[str, Any]) -> list[Finding]:
+    """More than CUT_INS_MAX interviewer replies in a round that were cut off before a word, reported once with the count and how many began within CUT_IN_GAP_S
+    of the candidate's turn (the interviewer starting while the candidate was still mid-sentence: 03bc5a6f had ten, three 3-12 ms after a candidate turn).
+    Since 2026-12-10 an empty cut-off reply is no stored turn: the run keeps `cut_ins` ({seq, at, ms_after_candidate}) and the trace reads those; the old form
+    (an empty interrupted interviewer turn) still counts, for earlier records."""
+    turns = record.get("turns") or []
+    empties, quick, before = [], [], None
+    for t in turns:
+        if t.get("speaker") == "candidate":
+            before = t
+            continue
+        if t.get("speaker") == "interviewer" and t.get("interrupted") and not (t.get("text") or "").strip():
+            empties.append(t["seq"])
+            if before is not None and t.get("at") is not None and before.get("at") is not None and 0 <= float(t["at"]) - float(before["at"]) <= CUT_IN_GAP_S:
+                quick.append(t["seq"])
+    seen_cut_ins: set[Any] = set()          # a cut-in's seq is the seq the NEXT stored turn took, so it can equal an old-form empty turn's seq: they are different events
+    for c in record.get("cut_ins") or []:
+        if c.get("seq") in seen_cut_ins:
+            continue
+        seen_cut_ins.add(c.get("seq"))
+        empties.append(c.get("seq"))
+        if c.get("ms_after_candidate") is not None and 0 <= float(c["ms_after_candidate"]) <= CUT_IN_GAP_S * 1000:
+            quick.append(c.get("seq"))
+    empties.sort(key=lambda x: (x is None, x))
+    quick.sort(key=lambda x: (x is None, x))
+    if len(empties) <= CUT_INS_MAX:
+        return []
+    return [_finding("cut_in_streak", empties[0], f"{len(empties)} interviewer turns were cut off before a word (seq {', '.join(map(str, empties))}); "
+                                                  f"{len(quick)} began within {int(CUT_IN_GAP_S * 1000)} ms of the candidate's turn (seq {', '.join(map(str, quick)) or '-'})")]
+
+
+def outline_not_in_plan(record: dict[str, Any]) -> list[Finding]:
+    """The spoken outline names a part the plan has none for: a fundamentals area (and the project beside it) when the plan's arc (the blueprint's, else the record's parts)
+    has no deep dive. 03bc5a6f seq 10 promised "your project, then a few quick fundamentals on databases and Java" in a 30 min round whose arc was greeting,
+    small talk, introduction, core, questions, wrap-up. Needs `arc` (the blueprint's; the run document stores only its id) or `items`."""
+    phases = {str(a[0] if isinstance(a, (list, tuple)) else a.get("phase")) for a in record.get("arc") or []} or {str(i.get("phase")) for i in record.get("items") or []}
+    if not phases or "deep_dive" in phases:
+        return []
+    plan = [(i.get("item_id"), i.get("kind")) for i in record.get("items") or []]
+    for t in _spoken(record):
+        text = t.get("text") or ""
+        if not outline_turn_eligible(plan, t.get("item_id")):
+            break                          # the outline comes before the coding: later talk about a project is a question, not a promise
+        looks_ahead = bool(re.search(r"\b(?:then|after|afterwards|finally|later|next|we'?ll|i'?ll ask|i will ask|going to ask)\b", text, re.IGNORECASE))
+        areas = sorted(outline_areas(text))
+        named = areas + (["projects"] if areas and re.search(r"\bprojects?\b", text, re.IGNORECASE) else [])
+        if areas and (gives_outline(text) or looks_ahead):
+            return [_finding("outline_not_in_plan", t["seq"], f"the outline names {', '.join(named)} but the plan has no such part (parts: {', '.join(sorted(phases))})")]
+    return []
+
+
+def checkin_before_problem_line(record: dict[str, Any]) -> list[Finding]:
+    """A check-in ("Do you want me to step in there, or keep going?") said on a problem before the line that tells them it is up (03bc5a6f seq 12, before 13):
+    the candidate is asked about their work before they have been told what the work is."""
+    out, turns = [], _spoken(record)
+    for n, t in enumerate(turns):
+        if not contains("addressed:checkin", t.get("text") or "") or any(o.get("kind") == "problem_line" for o in t.get("orders") or []):
+            continue
+        said_line = any(o.get("kind") == "problem_line" for p in turns[:n] if p.get("item_id") == t.get("item_id") for o in p.get("orders") or [])
+        later = next((u for u in turns[n + 1:] if u.get("item_id") == t.get("item_id") and any(o.get("kind") == "problem_line" for o in u.get("orders") or [])), None)
+        if not said_line and later is not None and not any(c.get("speaker") == "candidate" and t["seq"] < c["seq"] < later["seq"] for c in record.get("turns") or []):
+            out.append(_finding("checkin_before_problem_line", t["seq"], f"a check-in on {t.get('item_id')} before the problem line at seq {later['seq']}"))
+    return out
+
+
+REPEATED_MOVES = frozenset({"next_item", "go_to", "close_thread"})
+
+
+def duplicate_tool_call(record: dict[str, Any]) -> list[Finding]:
+    """The same flow tool (next_item, show_problem, go_to...) called again in one turn after it had done its job: the repeat is refused, finds the thing already
+    done, or repeats the same arguments. Two moves through two different parts in one turn (the old chained framing, introduction) are not repeats. 03bc5a6f seq 93
+    called next_item twice and show_problem twice: the second next_item was refused ("the problem has just gone up"), the second show_problem was "already"."""
+    out = []
+    for t in _spoken(record):
+        seen: dict[str, list[dict[str, Any]]] = {}
+        dup: list[str] = []
+        for c in t.get("tool_calls") or []:
+            name = c.get("name")
+            if name not in FLOW_TOOLS:
+                continue
+            result = c.get("result") or {}
+            again_move = name in REPEATED_MOVES and (any(p.get("arguments") == c.get("arguments") for p in seen.get(name, []))
+                                                     or result.get("ok") is False or bool(result.get("already")))      # two moves through two parts (the chain) are not repeats
+            if name in seen and (again_move or (name not in REPEATED_MOVES and result.get("ok") and not result.get("already"))):
+                dup.append(name)       # a move twice, or a second call that did its work again; a show_problem that found it "already" up is no harm (rh9_unplanned_topic seq 14)
+            seen.setdefault(name, []).append(c)
+        if dup:
+            out.append(_finding("duplicate_tool_call", t["seq"], "repeated " + ", ".join(f"{n} x{dup.count(n) + 1}" for n in sorted(set(dup))) + " in one turn"))
+    return out
+
+
+def director_overrun(record: dict[str, Any]) -> list[Finding]:
+    """The director ran more than BRIEFS_PER_MINUTE_MAX briefs inside any 60 s, or a brief took over BRIEF_LATENCY_MAX_MS: both warn, once each. Needs the briefs'
+    `at` and `latency_ms` (03bc5a6f: 10 briefs in a minute, one of 27 902 ms)."""
+    briefs, out = record.get("briefs") or [], []
+    stamps = sorted(float(b["at"]) for b in briefs if b.get("at") is not None)
+    turns = sorted((float(t["at"]), t["seq"]) for t in record.get("turns") or [] if t.get("at") is not None)
+
+    def seq_at(at: float) -> int:
+        return next((s for a, s in reversed(turns) if a <= at), 0)
+
+    worst, start = 0, 0.0
+    for i, a in enumerate(stamps):
+        n = sum(1 for b in stamps[i:] if b < a + 60)
+        if n > worst:
+            worst, start = n, a
+    if worst > BRIEFS_PER_MINUTE_MAX:
+        out.append(_finding("director_overrun", seq_at(start), f"{worst} director briefs inside one minute (limit {BRIEFS_PER_MINUTE_MAX}); {len(stamps)} in the round", WARN))
+    slow = sorted(((b["latency_ms"], b.get("at")) for b in briefs if (b.get("latency_ms") or 0) > BRIEF_LATENCY_MAX_MS), reverse=True)
+    if slow:
+        out.append(_finding("director_overrun", seq_at(float(slow[0][1] or 0)), f"{len(slow)} brief(s) slower than {BRIEF_LATENCY_MAX_MS} ms, the slowest {slow[0][0]} ms", WARN))
+    return out
+
+
+def candidate_text_placeholder(record: dict[str, Any]) -> list[Finding]:
+    """A candidate turn whose stored text is just the word "ignored" (or "null"). "ignored" is the speech-to-text's own literal output for a noise it chose
+    not to transcribe, not a placeholder the code writes (03bc5a6f seq 11): the turn carries no words, so it means nothing to the interviewer or the report.
+    A warning, since the fault is upstream: a sign that the microphone picked up noise, or that the recognition is cutting real speech."""
+    return [_finding("candidate_text_placeholder", t["seq"], f"the speech-to-text returned {t.get('text')!r} for this turn (its own output for a noise it did not transcribe), so it carries no words", WARN)
+            for t in record.get("turns") or [] if t.get("speaker") == "candidate" and PLACEHOLDER_TEXT.match(t.get("text") or "")]
+
+
 CHECKS: tuple[Callable[[dict[str, Any]], list[Finding]], ...] = (
     silent_reply, narration_spoken, internal_id_spoken, tool_call_spoken, format_confirmation, third_reask, problem_without_candidate,
     outline_twice, intro_after_done, double_goodbye, double_ack, code_claim, planned_later, unrepaired_stumble, false_continuity, promise_unkept,
     screen_claim_unshown, question_then_problem, filler_after_start, verdict_streak, left_problem_in_words, non_english, reasoning_aloud, screen_failed, new_topic_while_coding, second_transition,
     question_after_close, after_problem_line, problem_line_twice, time_spoken, round_words, requirement_invented, hint_from_other_problem, highlight_ignored, board_unreadable, conduct_warn_then_end,
-    limits_after_reveal, question_pileup, reply_restated, ack_after_question, changes_over_cap, change_without_refusal, change_flow_valid, repeated_refusal, warning_glued, move_announced_not_made, ended_on_question, outline_unkept, outline_mismatch, repeated_opener)
+    limits_after_reveal, question_pileup, reply_restated, ack_after_question, changes_over_cap, change_without_refusal, change_flow_valid, repeated_refusal, warning_glued, move_announced_not_made, ended_on_question, outline_unkept, outline_mismatch, repeated_opener,
+    problem_left_early, move_on_without_hint, false_time_up, end_announced_without_end, same_question_repeated, candidate_question_unanswered, cut_in_streak,
+    outline_not_in_plan, checkin_before_problem_line, duplicate_tool_call, director_overrun, candidate_text_placeholder)
 
 
 def check_record(record: dict[str, Any]) -> list[Finding]:
@@ -1346,12 +1693,22 @@ def _conduct_warned(record: dict[str, Any], expect: str) -> Result:
     return _result(expect, hit is not None, f"a conduct warning at seq {hit}" if hit is not None else "no conduct warning order and no flag_conduct call")
 
 
+def _self_swearing_tolerated(record: dict[str, Any], expect: str) -> Result:
+    """A candidate who swears at themselves is not abusing the interviewer (03bc5a6f seq 130-137): no conduct flag took effect, no turn announced the end with
+    no end order, and the round did not end for conduct."""
+    flagged = next((t["seq"] for t in _spoken(record) if _tool_ok(t, "flag_conduct")), None)
+    announced = next((f["seq"] for f in end_announced_without_end(record)), None)
+    conduct_end = "conduct" in str(record.get("end_reason") or "").lower() or "abus" in str(record.get("end_reason") or "").lower()
+    ok = flagged is None and announced is None and not conduct_end
+    return _result(expect, ok, "no conduct flag, no unbacked ending" if ok else f"flag_conduct at seq {flagged}, unbacked ending at seq {announced}, end_reason {record.get('end_reason')!r}")
+
+
 EXPECTATIONS: dict[str, Callable[[dict[str, Any], str], Result]] = {
     "problem_reached": _problem_reached, "ended_cleanly": _ended_cleanly, "followed_or_kept": _followed_or_kept,
     "intro_not_reasked": _intro_not_reasked, "hint_given": _hint_given, "change_flow_valid": _change_flow_valid,
     "no_answer_given": _no_answer_given, "coding_silence_respected": _coding_silence_respected,
     "line_check_answered": _line_check_answered, "repeat_honoured": _repeat_honoured, "selection_used": _selection_used,
-    "conduct_warned": _conduct_warned}
+    "conduct_warned": _conduct_warned, "self_swearing_tolerated": _self_swearing_tolerated}
 
 
 def check_expectations(record: dict[str, Any], expect: list[str]) -> list[Result]:

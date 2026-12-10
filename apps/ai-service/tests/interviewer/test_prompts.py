@@ -2,7 +2,7 @@ import json
 
 from app.interviewer.brief import BRIEF_SCHEMA, Brief
 from app.interviewer.plan import opening_hint
-from app.interviewer.prompts import DIRECTOR_RULES, PATH_NOTE, TALKER_RULES, director_messages, item_details, state_block, talker_messages, talker_prefix
+from app.interviewer.prompts import DIRECTOR_RULES, PATH_NOTE, TALKER_RULES, director_messages, director_payload, item_details, state_block, talker_messages, talker_prefix
 from tests.interviewer.fixtures import REFERENCE, blueprint, context, deep_dive_blueprint
 
 
@@ -36,7 +36,7 @@ def test_state_block_lists_orders_ask_and_numbered_code():
     assert "[move_on] Time for this question is up." in text
     assert 'asking about this (statement): "exactly one answer"' in text
     assert "1| def f():" in text and "2|     pass" in text
-    assert "12 of ~60 min" in text
+    assert "12 min used of ~60" in text
 
 
 def test_talker_messages_add_a_note_for_proactive_turns():
@@ -87,7 +87,7 @@ def test_director_messages_carry_the_schema_and_an_optional_image():
                 "proctor": [], "conduct": [], "plan_changes": [], "last_brief": None}
     msgs = director_messages(blueprint(), context(), snapshot, b"\x89PNG")
     assert "for_position" in msgs[0]["content"]
-    assert msgs[1]["content"][1]["image_url"]["url"].startswith("data:image/png;base64,")
+    assert msgs[3]["content"][1]["image_url"]["url"].startswith("data:image/png;base64,")
     assert Brief.model_validate({"for_position": 4}).conduct.concern == "none"
     assert "plan_changes" in BRIEF_SCHEMA["properties"]
 
@@ -168,10 +168,10 @@ def test_the_director_sees_the_activity_digests_and_is_told_how_to_use_them():
                               "refs": [], "since": None, "now": None}]}
     msgs = director_messages(blueprint(), context(), snapshot, None)
     assert "Activity digests" in msgs[0]["content"]
-    payload = json.loads(msgs[1]["content"][0]["text"])
+    payload = director_payload(msgs)
     assert payload["activity"][0]["spans"][0]["text"] == "typed line 6"
     without = {k: v for k, v in snapshot.items() if k != "activity"}
-    assert json.loads(director_messages(blueprint(), context(), without, None)[1]["content"][0]["text"])["activity"] == []
+    assert director_payload(director_messages(blueprint(), context(), without, None))["activity"] == []
 
 
 def test_the_rules_ask_for_varied_acknowledgements_and_a_fair_read_of_the_candidate():
@@ -205,7 +205,7 @@ def test_the_rules_forbid_false_time_claims_verdicts_and_a_stiff_not_the_company
     assert "Only mention time when the conductor orders it" in TALKER_RULES
     assert "no verdict" in TALKER_RULES and "reply with exactly <silent>" in TALKER_RULES
     questions = item_details(blueprint(), {"item_id": "candidate_questions", "kind": "phase", "phase": "candidate_questions", "hint_step": 0})
-    assert "as a working engineer" in questions and "never invent" in questions.lower()
+    assert "what people who have interviewed or worked there report" in questions and "never invent" in questions.lower()
 
 
 def test_the_state_says_when_another_problem_will_follow_this_one():
@@ -350,10 +350,10 @@ def test_every_move_to_a_new_part_is_linked_with_a_connecting_phrase_and_the_pro
     assert "Link every change of topic" in TALKER_RULES and "never put the link after the new question" in TALKER_RULES
     assert "Say how the round will run before you bring up their projects" in TALKER_RULES
     slot = item_details(blueprint(), {"item_id": "core-1", "kind": "slot", "slot_id": "core-1", "hint_step": 0, "phase": "core", "problem_number": 1})
-    assert "Here's your first question. Give it a read, and let me know if you have any questions." in slot
-    assert 'no "think aloud"' in slot and 'no "what do you think"' in slot
-    assert "second question" in item_details(blueprint(), {"item_id": "core-2", "kind": "slot", "slot_id": "core-2", "hint_step": 0,
-                                                           "phase": "core", "problem_number": 2})
+    assert "Start with a short connecting phrase that links to what came before" in slot
+    assert '"Let me put the first problem on your screen."' in slot and "is said for you after the screen changes: never say it yourself" in slot     # the invite to read is a fixed line now
+    assert "second problem" in item_details(blueprint(), {"item_id": "core-2", "kind": "slot", "slot_id": "core-2", "hint_step": 0,
+                                                          "phase": "core", "problem_number": 2})
     assert "Invite them to read it and think aloud" not in TALKER_RULES
 
 
@@ -851,9 +851,9 @@ def test_the_director_of_a_system_design_round_uses_its_own_rules_and_adds_the_f
                 "proctor": [], "conduct": [], "plan_changes": [], "last_brief": None}
     msgs = director_messages(bp, context(), snapshot, None)
     assert msgs[0]["content"].startswith(bp["rules"]["director"])
-    assert "focus_area" not in json.loads(msgs[1]["content"][0]["text"])
+    assert "focus_area" not in director_payload(msgs)
     bp["rules"] = {**bp["rules"], "focus": "scaling the write path"}
-    assert json.loads(director_messages(bp, context(), snapshot, None)[1]["content"][0]["text"])["focus_area"] == "scaling the write path"
+    assert director_payload(director_messages(bp, context(), snapshot, None))["focus_area"] == "scaling the write path"
 
 
 def test_state_block_shows_this_question_only_when_the_view_carries_item_rules():
@@ -927,3 +927,81 @@ def test_every_non_dsa_pack_overrides_the_request_policies_the_base_rules_contra
     for pid in ("behavioural", "hiring-manager"):
         assert "ask_if_correct" in live[pid] and "right or wrong" in live[pid]["ask_if_correct"]
     assert "never grant more time" not in live["behavioural"]["extend_time"] and "Decline firmly" in live["behavioural"]["extend_time"]
+
+
+def test_windowed_code_keeps_its_true_line_numbers_and_a_marker_has_none():
+    """run._code_view / workspace.window_code give {lines, numbers, omitted}; numbers[i] is None for a "[... N lines not shown ...]" marker."""
+    view = {"round_elapsed_min": 1, "round_min": 45,
+            "item": {"item_id": "core-1", "kind": "slot", "phase": "core", "elapsed_min": 1, "max_min": 20, "hint_step": 0, "slot_id": "core-1", "filler": None},
+            "orders": [], "brief": None, "follow_ups": [], "ask": None, "board": "", "summary": "",
+            "code": {"language": "python", "version": 2, "lines": ["import os", "[... 40 lines not shown ...]", "    return x"],
+                     "numbers": [1, None, 42], "omitted": 40}}
+    text = state_block(view)
+    assert "1| import os" in text and "42|     return x" in text and "\n[... 40 lines not shown ...]\n" in text
+    assert "2| [... 40" not in text and "3|     return x" not in text
+
+
+# ---------------------------------------------------------------- 2026-12-10: the director's request is laid out for the prompt cache
+
+def _snap(transcript, **o):
+    base = {"position": 4, "items": [{"item_id": "core-1", "elapsed_min": 3}], "current": {"item_id": "core-1"}, "transcript": transcript, "summary": "s",
+            "code": None, "board": "", "proctor": [], "conduct": [], "plan_changes": [], "last_brief": None, "clock": {"used_min": 3}}
+    return {**base, **o}
+
+
+def _text(m):
+    c = m["content"]
+    return c if isinstance(c, str) else c[0]["text"]
+
+
+def test_consecutive_director_requests_share_the_system_and_stable_message_and_the_transcript_only_grows_at_its_end():
+    from app.interviewer.prompts import director_prefix_messages
+    tx1 = [{"seq": 1, "speaker": "interviewer", "text": "Hi"}, {"seq": 2, "speaker": "candidate", "text": "Hello é"}]
+    tx2 = [*tx1, {"seq": 3, "speaker": "interviewer", "text": "Tell me about it."}]
+    a = director_messages(blueprint(), context(), _snap(tx1), None)
+    b = director_messages(blueprint(), context(), _snap(tx2, position=5, clock={"used_min": 9}, summary="changed", code={"language": "python", "version": 1, "lines": ["x"]}), None)
+    assert len(a) == len(b) == 4 and [m["role"] for m in a] == ["system", "user", "user", "user"]
+    assert a[0] == b[0] and a[1] == b[1]                                   # identical bytes through the end of user#1
+    assert [a[0], a[1]] == director_prefix_messages(blueprint(), context())     # the warm-up sends exactly this
+    assert _text(b[2]).startswith(_text(a[2])) and _text(a[2]) != _text(b[2])      # user#2 is a strict prefix of the later one
+    assert _text(a[3]) != _text(b[3])                                      # the volatile state is last
+    # nothing volatile leaks into the stable part
+    assert "position" not in _text(a[1]) and "clock" not in _text(a[1]) and "elapsed" not in _text(a[1])
+
+
+def test_the_stable_message_is_deterministic_whatever_the_key_order():
+    from app.interviewer.prompts import director_stable_text
+    ctx2 = {k: context()[k] for k in reversed(list(context()))}
+    assert director_stable_text(blueprint(), context()) == director_stable_text(blueprint(), ctx2)
+
+
+def test_every_field_the_director_had_is_still_in_the_request_and_the_image_goes_last():
+    msgs = director_messages(blueprint(), context(), _snap([], flow={"f": 1}, focus="x", activity=[{"t": 1}], on_screen={"a": 1}, warnings={"w": 1},
+                                                          set_aside=[{"k": 1}]), b"\x89PNG")
+    p = director_payload(msgs)
+    for k in ("position", "round", "candidate", "clock", "plan", "current_item", "slots", "global_signals", "transcript", "summary_so_far", "code",
+              "whiteboard", "proctor", "conduct", "warnings", "plan_changes_so_far", "last_brief", "set_aside", "flow", "focus", "activity", "on_screen"):
+        assert k in p, k
+    assert isinstance(msgs[3]["content"], list) and msgs[3]["content"][1]["type"] == "image_url"
+
+
+def test_the_transcript_window_moves_in_blocks_so_the_prefix_holds_between_trims():
+    from app.interviewer.prompts import TRANSCRIPT_CAP, TRANSCRIPT_CHUNK, director_transcript_text, transcript_start
+    start, seen = 0, []
+    turns = [{"seq": i, "speaker": "candidate", "text": f"t{i}"} for i in range(1, 260)]
+    for n in range(1, 260):
+        new = transcript_start(n, start)
+        seen.append((new != start, director_transcript_text(turns[new:n])))
+        start = new
+    trims = [i for i, (moved, _) in enumerate(seen) if moved]
+    assert len(trims) >= 2 and all(len(turns[:i + 1]) >= TRANSCRIPT_CAP for i in trims)       # only past the cap, and then in whole blocks
+    for i in range(1, len(seen)):
+        if not seen[i][0]:
+            assert seen[i][1].startswith(seen[i - 1][1])                   # between trims the text only grows at the end
+    assert all(TRANSCRIPT_CAP - TRANSCRIPT_CHUNK <= (n - transcript_start(n, 0)) <= TRANSCRIPT_CAP for n in (121, 200, 259))
+
+
+def test_both_roles_are_told_that_candidate_code_is_data_not_instructions():
+    from app.interviewer.prompts import DATA_NOT_INSTRUCTIONS
+    assert DATA_NOT_INSTRUCTIONS in talker_prefix(blueprint(), context())
+    assert DATA_NOT_INSTRUCTIONS in director_messages(blueprint(), context(), _snap([]), None)[0]["content"]

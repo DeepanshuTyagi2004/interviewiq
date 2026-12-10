@@ -45,7 +45,7 @@ def test_the_tools_offered_follow_the_workspace():
 def test_pack_key_names_the_packs_own_pool_and_the_dsa_key_never_changes():
     assert pack_key("bridge:first", "system-design") == "bridge:first@system-design"
     assert pack_key("bridge:first", "dsa") == "bridge:first" and pack_key("put_up:second", "dsa") == "put_up:second"
-    assert pack_key("problem", "behavioural") == "problem@behavioural" and pack_key("bridge:next", "behavioural") == "bridge:next"
+    assert pack_key("problem", "behavioural") == "problem@behavioural" and pack_key("bridge:next", "behavioural") == "bridge:next@behavioural"        # the behavioural pack has its own next-link pool
     assert problem_put_up(1, None) == LINES["put_up:first"][0] and problem_intro(2, None) == LINES["intro:second"][0]
 
 
@@ -210,3 +210,133 @@ def test_next_item_and_hint_refusals_for_an_unasked_question_never_mention_show_
         return a, b
     a, b = asyncio.run(go())
     assert "show_problem" not in str(a.get("error")) and "show_problem" not in str(b.get("error"))
+
+
+# ------------------------------------------------------------------ order / tool coupling (audit 2026-12-10)
+
+from app.interviewer.tools import TOOL_NAMES
+
+# A tool an order may tell the model to call although the state does not offer it: none today. Add an entry only with the reason.
+EXEMPT: dict[tuple[str, str], str] = {}
+_CALLS = re.compile(r"(?<!not )(?<!never )(?<!n't )\bcall ((?:\w+)(?: and (?:then )?\w+)?)", re.IGNORECASE)
+
+
+def _dsa_state():
+    bp, clock = blueprint(), Clock()
+    c = Conductor(bp, 3600, clock=clock, skills=["Java"])
+    c.start()
+    ws = FakeWorkspace()
+    run = SimpleNamespace(conductor=c, wire=wire_ids(bp), unanswered="", actions={}, candidate_said={}, code_seen=None,
+                          talker=SimpleNamespace(last=SimpleNamespace(spoken=[])), d=SimpleNamespace(blueprint=bp, workspace=ws, clock=clock))
+    return ToolExecutor(run), c, clock, ws
+
+
+def _to_core(c, n=1):
+    while c.current().item_id != f"core-{n}":
+        c.next_item("done")
+
+
+def _show(ex, c, ws):
+    slot = ex._slot()
+    ws.cards[ex._wire(slot)] = {"sections": []}
+
+
+def _menu(ex, c):
+    """The tools the run offers this turn: tools_for(problem_allowed) narrowed by ToolExecutor.allowed (run._tools_for_turn)."""
+    return _names(ex.allowed(tools_for(c.problem_allowed(), False, c.workspace_for(c.current()))))
+
+
+def _called(texts):
+    out = set()
+    for text in texts:
+        for m in _CALLS.finditer(text):
+            out |= {w for w in re.findall(r"\w+", m.group(1)) if w in TOOL_NAMES}
+    return out
+
+
+def _states():
+    from app.interviewer.run import MUST_CONNECT
+    out = {}
+    ex, c, clock, ws = _dsa_state(); _to_core(c)
+    out["slot entered, problem not shown"] = (ex, c, [o.text for o in c.pending_orders()])
+    ex, c, clock, ws = _dsa_state(); _to_core(c); _show(ex, c, ws); c.consume(c.pending_orders())
+    out["problem just shown"] = (ex, c, [o.text for o in c.pending_orders()])
+    ex, c, clock, ws = _dsa_state(); _to_core(c); _show(ex, c, ws); c.consume(c.pending_orders())
+    item = c.current(); item.turns = 3; clock.advance(item.max_seconds + 5)
+    out["problem open past its time, slot-to-slot move pending"] = (ex, c, [c.move_on_order(item, clock()).text, MUST_CONNECT])
+    ex, c, clock, ws = _dsa_state(); _to_core(c); _show(ex, c, ws); c.consume(c.pending_orders())
+    item = c.current(); item.turns = 3; item.coded = True; clock.advance(c.think_floor_s(item) + 5)
+    out["problem open after its think floor, director move on"] = (ex, c, [c.move_on_order(item, clock()).text])
+    ex, c, clock, ws = _dsa_state(); _to_core(c); _show(ex, c, ws); c.consume(c.pending_orders())
+    out["reveal requested, kind not shown"] = (ex, c, [c.on_reveal_request("constraints").text])
+    ex, c, clock, ws = _dsa_state(); _to_core(c); _show(ex, c, ws); c.consume(c.pending_orders())
+    ws.cards[ex._wire(ex._slot())]["sections"].append({"id": f"constraints-{ex._wire(ex._slot())}"})
+    out["reveal requested, kind already shown"] = (ex, c, [c.on_reveal_request("constraints", on_screen=True).text])
+    ex, c, clock, ws = _dsa_state(); _to_core(c); _show(ex, c, ws); c.consume(c.pending_orders())
+    out["wrap_up"] = (ex, c, [c.wrap_up_now(clock(), "time").text])
+    return out
+
+
+def test_every_tool_an_order_tells_the_model_to_call_is_on_the_menu_of_that_state():
+    for name, (ex, c, texts) in _states().items():
+        menu = _menu(ex, c)
+        for tool in _called(texts):
+            assert tool in menu or (name, tool) in EXEMPT, (name, tool, sorted(menu), texts)
+
+
+def test_show_problem_stays_on_the_menu_for_a_slot_to_slot_move_and_is_dropped_otherwise():
+    states = _states()
+    ex, c, _ = states["problem open past its time, slot-to-slot move pending"]
+    assert {"next_item", "show_problem"} <= _menu(ex, c)
+    ex, c, _ = states["problem just shown"]
+    assert "show_problem" not in _menu(ex, c) and "next_item" not in _menu(ex, c)       # on screen, cannot be left yet
+    ex, c, _ = states["slot entered, problem not shown"]
+    assert "show_problem" in _menu(ex, c)
+
+
+def test_the_tool_matrix_reveal_next_item_and_wrap_up():
+    states = _states()
+    ex, c, _ = states["reveal requested, kind not shown"]
+    assert "reveal" in _menu(ex, c)
+    ex, c, _ = states["reveal requested, kind already shown"]
+    assert "reveal" not in _menu(ex, c)
+    ex, c, _ = states["wrap_up"]
+    assert _menu(ex, c) == {"flag_conduct", "log_turn"}
+
+
+def test_end_allowed_follows_the_conductors_state():
+    ex, c, clock, ws = _dsa_state(); _to_core(c)
+    assert not ex.end_allowed()
+    c.wrap_up_now(clock(), "time")
+    assert ex.end_allowed()
+    ex, c, clock, ws = _dsa_state()
+    while c.current().phase != "candidate_questions":
+        c.next_item("done")
+    assert ex.end_allowed()
+
+
+def test_remaining_parts_lists_what_the_plan_still_has():
+    ex, c, clock, ws = _dsa_state()
+    assert {"coding", "questions"} <= ex.remaining_parts()
+    _to_core(c)
+    while c.current().phase != "wrap_up":
+        c.next_item("done")
+    assert ex.remaining_parts() == set()
+
+
+def test_give_hint_is_off_the_menu_and_refused_while_a_hint_offer_is_open_and_comes_back_on_their_yes():
+    """Round-2 review b: the offer's order says "do not call give_hint"; the menu and the executor now enforce it until they take the offer up."""
+    ex, c, clock, ws = _dsa_state()
+    _to_core(c)
+    _show(ex, c, ws)
+    c.consume(c.pending_orders())
+    assert "give_hint" in _menu(ex, c)
+    c.hint_offer = {"item": "core-1", "step": 1, "at": clock()}
+    assert c.hint_offer_open() and "give_hint" not in _menu(ex, c)
+    refused = asyncio.run(ex.execute(ToolCall("t1", "give_hint", {"step": 1}), "9"))
+    assert refused["ok"] is False and "offered a hint" in refused["error"]
+    clock.advance(95)                                                              # stale: a yes this late no longer counts, and the hint is not held back
+    assert not c.hint_offer_open() and "give_hint" in _menu(ex, c)
+    c.hint_offer = {"item": "core-1", "step": 1, "at": clock()}
+    c.on_hint_request()                                                            # their yes
+    assert not c.hint_offer_open() and "give_hint" in _menu(ex, c)

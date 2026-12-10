@@ -88,7 +88,9 @@ def test_a_remark_with_no_fixed_phrase_ends_the_round_through_the_model_verdict(
 def test_a_rude_remark_about_the_question_gets_a_warning_and_the_round_goes_on():
     clf = Classifier(briefs=[verdict("rude", "about the problem")])
     out, run, deps, calls = asyncio.run(round_with([say(WARNING)], "this question is pointless", clf))
-    assert not run.conductor.ended and " ".join(out) == WARNING and len(run.conductor.conduct) == 1
+    # The warning is said by the run in fixed words (decided 2026-10-18); the model's own warning for the same remark is held back: one warning per remark.
+    assert not run.conductor.ended and len(out) == 1 and matches("conduct_warning", out[0]) and len(run.conductor.conduct) == 1
+    assert any(b["rule"] == "warning_repeated" for b in run.talker.last.blocked)
 
 
 def test_swearing_at_themselves_is_screened_but_the_verdict_is_none_so_the_reply_is_normal():

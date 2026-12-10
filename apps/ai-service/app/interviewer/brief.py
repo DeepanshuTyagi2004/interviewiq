@@ -57,6 +57,11 @@ class Brief(_M):
     # How the current problem is going, in the director's judgement: "strong" (clear approach, working code, handles probes), "adequate",
     # "struggling" (needed repeated hints, no working approach, lost). "unknown" until there is something to judge.
     problem_signal: Literal["strong", "adequate", "struggling", "unknown"] = "unknown"
+    # The candidate's CURRENT approach to the problem, in one short sentence (what they are doing now, not what they tried and dropped), and whether it can
+    # work: "yes" (viable, or close: follow it), "no" (a dead end they should be steered off), "unknown". The talker follows a viable approach instead of
+    # re-asking about one they abandoned (03bc5a6f seq 115-127: two pointers on a doubled array was the right road, "what does one call return" came four times).
+    approach: str = Field(default="", description="the candidate's current approach, one sentence; empty if none yet")
+    approach_viable: Literal["yes", "no", "unknown"] = "unknown"
     conduct: Conduct = Field(default_factory=Conduct)
     leak_review: LeakReview = Field(default_factory=LeakReview)
 

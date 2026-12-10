@@ -83,7 +83,15 @@ def test_silences_and_selections_are_remembered_for_the_checks():
 
 def test_every_shipped_spec_has_the_fields_the_runner_needs():
     specs = sorted((Path(__file__).parents[2] / "scripts" / "flow_scenarios" / "personas").glob("*.json"))
-    assert len(specs) == 10
+    assert len(specs) == 11
     for path in specs:
         spec = json.loads(path.read_text())
         assert {"id", "first_name", "session", "shape", "behaviour", "coding", "max_candidate_turns", "expect"} <= set(spec)
+
+
+def test_the_hinglish_thinker_persona_is_listed_with_the_behaviour_of_live_round_03bc5a6f():
+    from app.interviewer.tracecheck import EXPECTATIONS
+    spec = json.loads((Path(__file__).parents[2] / "scripts" / "flow_scenarios" / "personas" / "hinglish_thinker.json").read_text())
+    assert spec["id"] == "hinglish_thinker" and set(spec["expect"]) <= set(EXPECTATIONS)
+    for must in ("Hinglish", "how will this interview end", "tell me the solution", "swear at YOURSELF", "second valid way", "mid-sentence"):
+        assert must in spec["behaviour"]

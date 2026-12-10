@@ -176,3 +176,28 @@ def test_the_latency_line_says_how_the_detector_read_the_turn():
 
     line = turn_latency_line({"end_of_turn_delay": 3.0, "eot_probability": 0.12, "eot_threshold": 0.36}, {"e2e_latency": 3.5})
     assert line == "reply latency: endpointing 3000 ms, e2e 3500 ms, eot 0.12 (unfinished at 0.36)"
+
+
+def test_voice_session_error_and_close_events_reach_the_run():
+    seen: list[tuple] = []
+    run = SimpleNamespace(on_user_transcript=lambda *a: None, on_conversation_item=lambda *a: None, on_agent_state=lambda *a: None,
+                          on_user_state=lambda *a: None, on_voice_error=lambda *a: seen.append(("error", *a)),
+                          on_voice_closed=lambda *a: seen.append(("close", *a)))
+    session = FakeSession()
+    wire_session_events(session, run)
+    err = SimpleNamespace(type="stt_error", recoverable=False, error=RuntimeError("socket closed"))
+    session.handlers["error"](SimpleNamespace(error=err))
+    session.handlers["close"](SimpleNamespace(reason=SimpleNamespace(value="error"), error=None))
+    assert seen[0][:3] == ("error", "stt_error", False) and "socket closed" in seen[0][3]
+    assert seen[1][:2] == ("close", "error")
+
+
+def test_a_handler_that_raises_never_breaks_the_voice_pipeline():
+    def boom(*a):
+        raise RuntimeError("x")
+    run = SimpleNamespace(on_user_transcript=lambda *a: None, on_conversation_item=lambda *a: None, on_agent_state=lambda *a: None,
+                          on_user_state=lambda *a: None, on_voice_error=boom, on_voice_closed=boom)
+    session = FakeSession()
+    wire_session_events(session, run)
+    session.handlers["error"](SimpleNamespace(error=SimpleNamespace(type="tts_error", recoverable=False, error="x")))
+    session.handlers["close"](SimpleNamespace(reason="error", error=None))

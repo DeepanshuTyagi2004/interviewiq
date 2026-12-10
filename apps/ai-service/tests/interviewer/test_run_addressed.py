@@ -3,6 +3,7 @@ or think aloud, answers when they talk to it, and asks once when it cannot tell.
 import asyncio
 import time
 
+from app.interviewer.conductor import LINE_OWED_MAX_S, LINE_READING_S
 from app.interviewer.lines import LINES
 from app.interviewer.run import TRAIL_GRACE_S, UNPLAYED_AFTER_S
 from tests.interviewer.fakes import say
@@ -30,6 +31,7 @@ async def _round(talk, mode="on", answer=None, delay=0.0):
     run, deps, clock = await _round_with_two_problems(talk)
     run.d.addressed_mode = mode
     run.conductor.consume(run.conductor.pending_orders())       # nothing waits to be said: the replies here are about the words alone
+    clock.advance(max(LINE_READING_S, LINE_OWED_MAX_S) + 1)                          # and the put-up line was said a while ago: no reading pause holds a check-in back (Conductor.line_hold)
     run.d.conduct_chat = Model(answer, delay)
     run._problem_shown_at = clock()
     return run, deps, clock
@@ -63,7 +65,7 @@ def test_reading_aloud_three_times_gets_no_reply():
 def test_unclear_gets_one_checkin_then_nudge_once():
     async def go():
         run, deps, clock = await _round([], answer={"addressed": "unclear", "confidence": 0.9})
-        skipped, pieces = await _ask(run, "What could zero decode to?")
+        skipped, pieces = await _ask(run, "What would that decode to?")
         replies = run.speaker.replies
         clock.advance(10)
         await run.tick()
@@ -81,7 +83,7 @@ def test_unclear_gets_one_checkin_then_nudge_once():
 def test_checkin_answer_thinking_silences_the_problem():
     async def go():
         run, deps, clock = await _round([], answer={"addressed": "unclear", "confidence": 0.9})
-        await _ask(run, "What could zero decode to?")
+        await _ask(run, "What would that decode to?")
         thinking = await _ask(run, "just thinking")
         before = list(run.speaker.backchannels)
         again = await _ask(run, "the digits at the end matter here")      # no ask cue, does not trail off, not the problem's words: still thinking
@@ -99,7 +101,7 @@ def test_checkin_answer_thinking_silences_the_problem():
 def test_checkin_answer_for_me_gets_a_reply():
     async def go():
         run, deps, clock = await _round([say("Go ahead, ask it.")], answer={"addressed": "unclear", "confidence": 0.9})
-        await _ask(run, "What could zero decode to?")
+        await _ask(run, "What would that decode to?")
         skipped, pieces = await _ask(run, "yes")
         return run, deps, skipped, pieces
 
@@ -146,7 +148,7 @@ def test_off_mode_changes_nothing():
 def test_shadow_records_but_replies():
     async def go():
         run, deps, _ = await _round([say("Take your time.")], mode="shadow", answer={"addressed": "thinking_aloud", "confidence": 0.9})
-        skipped, pieces = await _ask(run, "And what could zero decode to?")
+        skipped, pieces = await _ask(run, "And what would that decode to?")
         for _ in range(5):
             await asyncio.sleep(0)
         return deps, skipped, pieces
@@ -161,7 +163,7 @@ def test_an_owed_question_is_answered_even_when_the_words_lean_to_thinking():
     async def go():
         run, deps, _ = await _round([say("Yes, that works.")], answer={"addressed": "thinking_aloud", "confidence": 0.9})
         run._owed_question = True
-        skipped, pieces = await _ask(run, "And what could zero decode to?")
+        skipped, pieces = await _ask(run, "And what would that decode to?")
         return skipped, pieces
 
     skipped, pieces = asyncio.run(go())
@@ -211,7 +213,7 @@ def test_a_model_that_calls_an_ask_thinking_aloud_gets_a_checkin_not_silence():
 def test_a_later_unclear_after_a_checkin_is_answered_unless_they_said_they_are_thinking():
     async def go():
         run, deps, clock = await _round([say("Zero is not allowed."), say("Sure.")], answer={"addressed": "unclear", "confidence": 0.9})
-        await _ask(run, "What could zero decode to?")                       # the check-in
+        await _ask(run, "What would that decode to?")                       # the check-in
         await _ask(run, "yes")                                              # for me: answered
         skipped, pieces = await _ask(run, "And what about leading zeros?")  # unclear again, the check-in is spent: a normal reply, not silence
         return skipped, pieces
@@ -223,7 +225,7 @@ def test_a_later_unclear_after_a_checkin_is_answered_unless_they_said_they_are_t
 def test_no_comma_a_question_is_for_me():
     async def go():
         run, deps, clock = await _round([say("Zero stays zero."), say("Fine.")], answer={"addressed": "unclear", "confidence": 0.9})
-        await _ask(run, "What could zero decode to?")
+        await _ask(run, "What would that decode to?")
         return await _ask(run, "no, can you give me a hint")
 
     skipped, pieces = asyncio.run(go())
@@ -259,8 +261,8 @@ def test_quick_question_arms_the_next_words_like_the_button():
 def test_an_unplayed_checkin_is_not_spent_and_never_nudged():
     async def go():
         run, deps, clock = await _round([], answer={"addressed": "unclear", "confidence": 0.9})
-        run.on_user_text("What could zero decode to?")
-        pieces = [p async for p in run.reply("What could zero decode to?")]       # said, but the voice never confirms it
+        run.on_user_text("What would that decode to?")
+        pieces = [p async for p in run.reply("What would that decode to?")]       # said, but the voice never confirms it
         assert pieces and run.addressed.checkin_used and run.addressed.checkin_at is None      # not "played" yet: nothing to answer or nudge
         clock.advance(UNPLAYED_AFTER_S + 1)
         await run.tick()
@@ -410,7 +412,7 @@ def test_shadow_records_direct_only_and_off_does_nothing():
     async def go(mode):
         run, deps, _ = await _round([say("Take your time.")], mode=mode, answer={"addressed": "thinking_aloud", "confidence": 0.9})
         run.on_conversation_item("assistant", INVITE, False)
-        await _ask(run, "And what could zero decode to?")
+        await _ask(run, "And what would that decode to?")
         await run.tick()
         return run, deps
 
@@ -426,7 +428,7 @@ def test_an_inviting_nudge_turns_direct_only_on_and_keeps_the_checkin_pending():
         run, deps, clock = await _round([], answer={"addressed": "unclear", "confidence": 0.9})
         real = run.conductor.lines.pick
         run.conductor.lines.pick = lambda key: "Let me know if you'd like me to weigh in." if key == "addressed:nudge" else real(key)
-        await _ask(run, "What could zero decode to?")
+        await _ask(run, "What would that decode to?")
         run._checkin_played()
         clock.advance(15)
         await run.tick()
@@ -565,3 +567,51 @@ def test_a_keystroke_re_arms_the_late_answer_and_a_new_utterance_cancels_it():
     from tests.interviewer.test_run import web
     run, armed = asyncio.run(go())
     assert armed is not None and armed[1] == run._code_at and run._trailed is None
+
+
+# ---- the candidate's questions beyond process questions, and a "yes" to the interviewer's hint offer (audit 2026-12-10)
+def test_note_request_routes_the_candidates_other_questions_to_one_answer_order_each():
+    async def go():
+        seen = {}
+        for text in ("Are duplicates possible?", "what is the maximum length of nums?", "can you repeat that?", "can you see what I've written?",
+                     "are you there?", "I am great, how are you?"):
+            run, deps, clock = await _round([say("ok")])
+            routed = run._note_request(text)
+            orders = [o for o in run.conductor.pending_orders() if o.kind == "answer_question"]
+            seen[text] = (routed, [o.about for o in orders], run.conductor.reply_owed)
+        return seen
+
+    seen = asyncio.run(go())
+    assert seen["Are duplicates possible?"] == (True, ["clarify_problem"], True)
+    assert seen["what is the maximum length of nums?"][:2] == (True, ["clarify_problem"])
+    assert seen["can you repeat that?"][:2] == (True, ["repeat"])
+    assert seen["can you see what I've written?"][:2] == (True, ["check_code"])
+    assert seen["are you there?"][:2] == (True, ["presence"])
+    assert seen["I am great, how are you?"][:2] == (True, ["pleasantry"])
+
+
+def test_note_request_leaves_ordinary_talk_alone_and_a_reading_aloud_is_never_a_question():
+    async def go():
+        run, deps, clock = await _round([say("ok")])
+        plain = run._note_request("Okay so I will use a hashmap to store the complement")
+        read = run._note_request("Can nums be empty?", reading=True)
+        return plain, read, [o.kind for o in run.conductor.pending_orders()]
+
+    plain, read, kinds = asyncio.run(go())
+    assert plain is False and read is False and "answer_question" not in kinds
+
+
+def test_a_yes_to_the_interviewers_hint_offer_is_the_ask_for_that_hint():
+    async def go():
+        run, deps, clock = await _round([say("ok")])
+        c = run.conductor
+        item = c.current()
+        offer = c._order("hint_request", "offer", clock())          # (stands for the offer order, said)
+        offer.about = "offer"
+        c.consume([offer])
+        c.hint_offer = {"item": item.item_id, "step": 1, "at": clock()}
+        routed = run._note_request("Yes please")
+        return routed, [o.text for o in c.pending_orders() if o.kind == "hint_request"]
+
+    routed, texts = asyncio.run(go())
+    assert routed is True and texts and "call give_hint with step 1" in texts[0]

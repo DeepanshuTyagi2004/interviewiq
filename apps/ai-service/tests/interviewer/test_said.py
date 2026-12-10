@@ -114,3 +114,15 @@ def test_the_neutral_line_after_a_candidate_announces_their_next_step_is_sure_go
     said.add("A third line that is long enough to count here.", "t3")
     assert said.neutral(announce) == "Sure, go ahead."
     assert SaidTracker().neutral("I think it is n squared.") == NEUTRAL_LINE
+
+
+def test_the_fill_for_a_candidate_question_is_a_question_line_and_never_repeats_back_to_back():
+    import random
+    from app.interviewer.lines import LINES, LinePicker
+    said = SaidTracker()
+    rotated = [said.neutral("What does it return?") for _ in range(len(LINES["neutral:question"]) + 1)]
+    assert all(x in LINES["neutral:question"] for x in rotated) and all(a != b for a, b in zip(rotated, rotated[1:]))
+    assert said.neutral("I think n squared.") in LINES["neutral"]                       # a statement keeps the neutral pool
+    said.lines = LinePicker(random.Random(3))
+    drawn = [said.neutral("Can I use Python? Okay.") for _ in range(12)]
+    assert all(x in LINES["neutral:question"] for x in drawn) and all(a != b for a, b in zip(drawn, drawn[1:]))

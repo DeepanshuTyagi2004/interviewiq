@@ -330,7 +330,7 @@ def test_salvage_with_no_usable_area_fills_the_mean_question_score_or_is_transie
     none = reply(turn=2)
     none["areas"], none["questions"] = [], []
     g2 = run(grade_part(FakeChat([none] * 3), part(family="behavioural"), meta(round_type="behavioural"), "A"))
-    assert g2.questions[0].id == "q1" and (g2.questions[0].verdict, g2.questions[0].score) == ("not_answered", 1.0)
+    assert g2.questions[0].id == "q1" and (g2.questions[0].verdict, g2.questions[0].score) == ("not_answered", 0.0)
     nocode = reply(turn=999)
     nocode["code"] = None
     g = run(grade_part(FakeChat([nocode] * 3), part(), meta(), "A"))
@@ -418,7 +418,7 @@ def test_salvage_main_card_is_not_answered_when_nothing_was_written():
     bad["areas"] = []
     g = run(grade_part(FakeChat([bad] * 3), _lis_part(turns=quiet), meta(), "A"))
     q = g.questions[0]
-    assert q.id == "main" and (q.verdict, q.score) == ("not_answered", 1.0) and q.gap.startswith("You didn't reach a working approach: no code was written.")
+    assert q.id == "main" and (q.verdict, q.score) == ("not_answered", 0.0) and q.gap.startswith("You didn't reach a working approach: no code was written.")
 
 
 def test_salvage_main_card_bands_follow_the_area_mean():
@@ -434,7 +434,7 @@ def test_salvage_main_card_with_code_but_no_areas_is_not_answered():
     bad = _empty_questions()
     bad["areas"] = []
     g = run(grade_part(FakeChat([bad] * 3), _lis_part(code={"language": "python", "text": "def lis(a):\n    return 1"}), meta(), "A"))
-    assert (g.questions[0].verdict, g.questions[0].score) == ("not_answered", 1.0)
+    assert (g.questions[0].verdict, g.questions[0].score) == ("not_answered", 0.0)
 
 
 def test_salvage_quote_is_cut_verbatim_at_200_chars():
@@ -500,7 +500,7 @@ def test_strong_answer_prose_for_design_key_and_without_simpler_approach():
 
 def _settings(**o):
     from types import SimpleNamespace
-    d = dict(openrouter_api_key="k", openrouter_base_url="http://x", interviewer_director_reasoning="medium", evaluation_timeout_s=5.0,
+    d = dict(openrouter_api_key="k", openrouter_base_url="http://x", evaluation_reasoning="medium", interviewer_director_reasoning="low", evaluation_timeout_s=5.0,
              evaluation_model="anthropic/claude-haiku-5.5", evaluation_model_b="openai/gpt-6-luna",
              evaluation_tiebreak_model="anthropic/claude-sonnet-5.5")
     d.update(o)
@@ -512,6 +512,11 @@ def test_build_eval_chats_uses_one_model_per_grader_and_no_price_cap():
     assert (a.model, b.model, c.model) == ("anthropic/claude-haiku-5.5", "openai/gpt-6-luna", "anthropic/claude-sonnet-5.5")
     assert (a.temperature, b.temperature, c.temperature) == (None, None, None)
     assert "max_price" not in a.routing and a.routing["require_parameters"] is True
+
+
+def test_graders_use_the_evaluation_reasoning_not_the_directors():
+    a, b, c = graders.build_eval_chats(_settings(evaluation_reasoning="high"))
+    assert (a.reasoning, b.reasoning, c.reasoning) == ("high", "high", "high")
 
 
 def test_build_eval_chats_b_and_tiebreak_fall_back_to_the_main_model():

@@ -86,6 +86,41 @@ def single_instance(agent_name: str, path: Path | None = None):
     return handle
 
 
+def _round_marker(agent_name: str, session_id: str, directory: Path | None = None) -> Path:
+    safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in agent_name) or "interviewer"
+    sid = "".join(c if c.isalnum() or c in "-_" else "_" for c in session_id) or "x"
+    return (directory or Path(tempfile.gettempdir())) / f"interviewiq-worker-{safe}.round.{sid}"
+
+
+def mark_round_active(agent_name: str, session_id: str, directory: Path | None = None) -> None:
+    """A round is running in this (job) process. Jobs are separate processes from the one that runs the watchdog, so the fact travels in a file
+    holding the job's pid (audit 2026-12-10: the watchdog used to stop the worker, and with it a live round)."""
+    _round_marker(agent_name, session_id, directory).write_text(str(os.getpid()))
+
+
+def clear_round_active(agent_name: str, session_id: str, directory: Path | None = None) -> None:
+    try:
+        _round_marker(agent_name, session_id, directory).unlink()
+    except OSError:
+        pass
+
+
+def round_active(agent_name: str, directory: Path | None = None) -> bool:
+    """Whether any round of this agent is running (a marker whose process is alive; a dead process's marker is removed)."""
+    safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in agent_name) or "interviewer"
+    found = False
+    for marker in (directory or Path(tempfile.gettempdir())).glob(f"interviewiq-worker-{safe}.round.*"):
+        try:
+            os.kill(int(marker.read_text().strip()), 0)
+            found = True
+        except (OSError, ValueError):
+            try:
+                marker.unlink()
+            except OSError:
+                pass
+    return found
+
+
 def parse_servers(raw: str) -> list[str]:
     return [u.strip() for u in (raw or "").split(",") if u.strip()]
 
@@ -129,8 +164,10 @@ def _stop_this_process(url: str) -> None:
 
 
 def start_watchdog(raw_servers: str, *, start_after_s: float = START_AFTER_S, every_s: float = CHECK_EVERY_S,
-                   on_down: Callable[[str], None] = _stop_this_process, watch: ServerWatch | None = None) -> threading.Thread | None:
-    """Watch the comma-separated servers in a daemon thread; None (nothing started) when the list is empty."""
+                   on_down: Callable[[str], None] = _stop_this_process, watch: ServerWatch | None = None,
+                   round_active: Callable[[], bool] | None = None) -> threading.Thread | None:
+    """Watch the comma-separated servers in a daemon thread; None (nothing started) when the list is empty. While `round_active()` is true the
+    worker is never stopped (a live round must not be killed by a dev server restart); it may be stopped once the round has ended."""
     urls = parse_servers(raw_servers)
     if not urls and watch is None:
         return None
@@ -141,8 +178,11 @@ def start_watchdog(raw_servers: str, *, start_after_s: float = START_AFTER_S, ev
         while True:
             down = watch.check()
             if down is not None:
-                on_down(down)
-                return
+                if round_active is not None and round_active():
+                    logger.warning("%s is unreachable but a round is running: not stopping the worker until it ends", down)
+                else:
+                    on_down(down)
+                    return
             time.sleep(every_s)
 
     thread = threading.Thread(target=loop, name="server-watchdog", daemon=True)

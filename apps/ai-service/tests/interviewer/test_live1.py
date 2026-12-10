@@ -129,7 +129,11 @@ def _selected_activity(text=SELECTED):
 
 def test_tracecheck_flags_a_reply_that_ignores_the_text_they_asked_about_and_passes_one_that_uses_it():
     """Seq 27/28: the candidate asked about the highlighted part and the reply was "So where would you begin your search?"."""
-    from tests.interviewer.test_tracecheck import cand, found, iv, record
+    from tests.interviewer.test_tracecheck import cand, found as all_found, iv, record
+
+    def found(rec):
+        return [f for f in all_found(rec) if f[0] == "highlight_ignored"]       # (the question-unanswered check reads the same replies; this test is about the selection)
+
     ignored = record(cand(1, "Can you tell me about the highlighted part? Of the problem?"),
                      iv(2, "So where would you begin your search?", activity=_selected_activity()))
     assert found(ignored) == [("highlight_ignored", 2)]
@@ -191,7 +195,11 @@ def test_seq_36_loses_both_unreadable_claims_when_text_was_typed_and_keeps_the_a
 
 
 def test_tracecheck_flags_an_unreadable_claim_made_after_text_was_typed_on_the_board():
-    from tests.interviewer.test_tracecheck import cand, found, iv, record
+    from tests.interviewer.test_tracecheck import cand, found as all_found, iv, record
+
+    def found(rec):
+        return [f for f in all_found(rec) if f[0] == "board_unreadable"]       # (the question-unanswered check reads the same replies; this test is about the board)
+
     typing = {"text": "## Activity\n- board: added text; changed text; changed text “t”"}
     rec = {**record(cand(1, "Can you see I have written something?"), iv(2, SEQ32),
                     cand(3, "I have even typed it."), iv(4, SEQ34, activity=typing)), "board_summary": BOARD}

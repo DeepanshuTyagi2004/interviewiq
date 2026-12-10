@@ -4,7 +4,7 @@ import threading
 
 import pytest
 
-from app.interviewer.lifecycle import AlreadyRunning, ServerWatch, parse_servers, reachable, single_instance, start_watchdog
+from app.interviewer.lifecycle import AlreadyRunning, clear_round_active, mark_round_active, round_active, ServerWatch, parse_servers, reachable, single_instance, start_watchdog
 
 
 def test_a_second_worker_for_the_same_agent_is_refused_and_a_released_lock_can_be_taken_again(tmp_path):
@@ -61,3 +61,26 @@ def test_the_watchdog_stops_the_worker_when_a_server_stays_down_and_does_nothing
     assert stopped.wait(2) and seen == ["api"]
     thread.join(2)
     assert not thread.is_alive()
+
+
+def test_a_round_marker_says_a_round_is_active_until_cleared_and_a_dead_process_marker_is_ignored(tmp_path):
+    assert not round_active("interviewer", tmp_path)
+    mark_round_active("interviewer", "s1", tmp_path)
+    assert round_active("interviewer", tmp_path) and not round_active("other", tmp_path)
+    clear_round_active("interviewer", "s1", tmp_path)
+    assert not round_active("interviewer", tmp_path)
+    (tmp_path / "interviewiq-worker-interviewer.round.old").write_text("999999999")      # a pid that is not running
+    assert not round_active("interviewer", tmp_path)
+
+
+def test_the_watchdog_does_not_stop_the_worker_while_a_round_is_active_and_does_once_it_ends():
+    active = {"on": True}
+    seen: list[str] = []
+    stopped = threading.Event()
+    watch = ServerWatch(["api"], probe=lambda url: False, failures=1)
+    thread = start_watchdog("api", start_after_s=0, every_s=0.01, watch=watch, round_active=lambda: active["on"],
+                            on_down=lambda url: (seen.append(url), stopped.set()))
+    assert not stopped.wait(0.2) and seen == []
+    active["on"] = False
+    assert stopped.wait(2) and seen == ["api"]
+    thread.join(2)

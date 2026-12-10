@@ -18,14 +18,15 @@ from typing import Any, AsyncIterator, Callable, Collection, Sequence
 from app.blueprint.speech_vocab import BARE_PATTERN, BARE_TEXTS, LEAD_IN_PATTERN, VERDICT_PATTERN
 from app.interviewer.closing import (has_leave_taking, leads_into_next_part, refers_to_problem, TOOL_LEAK, WRAPS_UP, announces_coding_now, announces_problem, asks_format_check, claims_problem_on_screen_now,
                                      asks_for_introduction, claims_screen_failed, closes_coding_part, announces_leaving, puts_up_problem_again, starts_introduction, gives_outline, leaves_the_part, opens_topic_while_coding,
-                                     problem_line_part, says_duration, invites_clarifying, invites_questions_now, says_planned_later, outline_mismatch, refusal_points)
+                                     problem_line_part, says_duration, invites_clarifying, invites_questions_now, says_planned_later, outline_mismatch, refusal_points,
+                                     text_tool_call_cue, parse_text_tool_call, announces_end, promised_parts, strip_coding_now, ends_with_goodbye)
 from app.interviewer.fillers import Fillers
 from app.interviewer.guard import LeakGuard
 from app.interviewer.lines import LINES, SAFETY_KEYS, contains, matches_any
 from app.interviewer.predicates import UNREADABLE_BOARD, content_overlap, content_words, echoes, plain, restates, restates_candidate, restates_first, lone_so_paraphrase
-from app.interviewer.llm import LLMUnavailable, StreamEvent, ToolCall
+from app.interviewer.llm import LLMBillingError, LLMUnavailable, StreamEvent, ToolCall
 from app.interviewer.said import LOOP_AT, SaidTracker
-from app.interviewer.tools import FLOW_TOOLS, TOOLS, ToolExecutor
+from app.interviewer.tools import FLOW_TOOLS, TOOL_NAMES, TOOLS, ToolExecutor
 
 # A warning ("that isn't acceptable", "let's keep it professional"): after abuse aimed at the interviewer the round ends with the fixed line
 # alone, so a warning is never said first (2026-10-18: it warned, flagged abusive, and ended on one remark).
@@ -51,6 +52,33 @@ def repeats_a_refusal(text: str, earlier: list[str]) -> str:
     if len(content_words(text)) < REFUSAL_MIN_WORDS:
         return ""
     return next((e for e in earlier if content_overlap(text, e) >= REFUSAL_OVERLAP), "")
+
+
+_DOUBLED = re.compile(r"^\W*(\w+)\b[,.;\s-]+\1\b[,.;\s]*", re.IGNORECASE)     # "Okay, okay, ..." the same opening word twice
+
+
+# "Let me pull those up", "putting it on your screen", "I'll add that to your screen": a claim that something is being put on their screen. With a problem in
+# play it stands only when a tool put something there in the same turn (audit 2026-12-10: round 3e574171 said "Let me pull those up" while reveal was
+# not on the menu because the constraints were already shown). Speech streams before the tools run, so such a sentence waits for them (`_hint_risk`).
+PULLS_UP = re.compile(
+    r"\b(?:let me|i(?:'ll| will)|i'm going to|i am going to|i'll just|let me just)\s+(?:just\s+)?(?:pull|put|bring|get|add|show|display|throw|send)\b[^.?!]{0,30}"
+    r"\b(?:up|on (?:your|the) screen|onto (?:your|the) screen|to (?:your|the) screen)\b|"
+    r"\b(?:pulling|putting|bringing|adding|sending)\b[^.?!]{0,30}\b(?:up|on (?:your|the) screen|onto (?:your|the) screen|to (?:your|the) screen)\b", re.IGNORECASE)
+_PUTS_ON_SCREEN = frozenset({"reveal", "show_problem", "add_section", "highlight_statement", "give_hint", "draw", "code_comment", "code_insert", "code_highlight"})
+
+
+def _screen_tool_made(result: "TurnResult") -> bool:
+    """A tool of this turn really put something on their screen (an `already` result put nothing)."""
+    return any(c["name"] in _PUTS_ON_SCREEN and (c.get("result") or {}).get("ok") is True
+               and not (c["result"].get("already") or c["result"].get("already present") or c["result"].get("already_present")) for c in result.tool_calls)
+
+
+def _first_word(text: str) -> str:
+    m = re.match(r"\W*(\w+)", text or "")
+    return m.group(1).lower() if m else ""
+
+
+_SENTENCE_FINAL = re.compile(r"[.?!\u2026][\"')\u201d\]]*$")      # the text ends a sentence
 
 
 def split_sentences(buffer: str) -> tuple[list[str], str]:
@@ -418,6 +446,8 @@ def strip_verdict(sentence: str) -> str | None:
 
 def opens_with_verdict(sentence: str) -> bool:
     """The sentence opens with an evaluative verdict (not a neutral acknowledgement): what the verdict budget counts."""
+    if NEUTRAL_ACK.match(sentence.strip()):
+        return False                  # a whole neutral acknowledgement of the vocabulary ("Okay, yes, I follow.") is no verdict once its lead-in is cut
     return strip_verdict(sentence) is not None or strip_verdict(strip_lead_in(sentence)) is not None
 
 
@@ -974,6 +1004,8 @@ class Pacing:
 
 
 SPEAK_AFTER_TOOLS = "Now say your spoken reply to the candidate, in words only, one to three sentences. Do not mention these decisions."
+# DRAFT (audit 2026-12-10; 03bc5a6f seq 70/78/80/110/115): the one re-ask when blocking left a reply of acknowledgements only although the model had asked something.
+REASK_ONE_QUESTION = "Your question was held back. Ask one plain question now: no acknowledgement, no numbers or values, no names."
 
 
 def _decision_line(call: ToolCall) -> str:
@@ -1052,6 +1084,9 @@ class TalkerTurn:
         self._turn_id = ""
         self.last = TurnResult()
         self._offered = TOOLS
+        self._tool_text = False          # a sentence of this turn was a tool call written as text: it and everything after it is dropped
+        self._decided: list[ToolCall] = []   # tool calls decided but held while the words for them are asked for (speak_after_tools): the words may claim their put-up
+        self._text_calls: list[ToolCall] = []     # tool calls recovered from such text
         self._block_claims = False
         self._block_qa = False
         self._fillers_on = True
@@ -1090,6 +1125,9 @@ class TalkerTurn:
         self.refusal_said: set[str] | None = None
         # The sentences the round's earlier refusals spoke (set beside `refusal_said`): a sentence close to one in its words is a repeat too.
         self.refusal_sentences: list[str] = []
+        # Set by the run: the conductor's record of the questions asked on this problem (`Conductor.held_ask`): a question it says was asked as often as it may be
+        # is a repeat whatever the candidate said in between, and is held like a question loop.
+        self.held_ask: Callable[[str], str] | None = None
         self._confirm_asked = False
         self._intro_begun = False
         self._held_tail: list[str] = []                 # sentences held until the turn's tools have run (hint and move checks)
@@ -1100,8 +1138,11 @@ class TalkerTurn:
         self._check_ack = False
         self._held_ack: str | None = None
         self._speak_after_tools = False
+        self._may_reask = True
         self._held_failure: TalkerFailed | None = None
         self._abuse_flagged = False                 # this turn flagged abuse aimed at the interviewer: no warning is spoken
+        self._held_end: list[str] = []
+        self._end_override = False
 
     def seed_openers(self, texts: Sequence[str]) -> None:
         """A resumed interview: the openers of the stored interviewer turns."""
@@ -1130,8 +1171,12 @@ class TalkerTurn:
         if turn_opener(text) is not None and (BARE_ACK.match(text.strip()) or NEUTRAL_ACK.match(text.strip())):
             # Only a wording of the same class as the one it replaces: a neutral "Okay." never becomes an acknowledgement that judges or a verdict
             # ("Right.", "Nice."), because the repair runs after the verdict budget and would never be counted.
+            # Never a wording that opens with the very word it replaces, or that doubles its own first word: 03bc5a6f seq 87 turned "Okay." into the habit
+            # "Okay, okay, I see.", the same opener said twice over. With none left the sentence is blocked (the opener is dropped), not repaired into that.
+            first = _first_word(text)
             pool = [a for a in (self.habit_acks or DEFAULT_ACKS) if not opener_repeated(turn_opener(a) or "", recent, self._opener_uses.get(turn_opener(a) or "", 0))
-                    and ACKNOWLEDGES(a) == ACKNOWLEDGES(text) and opens_with_verdict(a) == opens_with_verdict(text)]
+                    and ACKNOWLEDGES(a) == ACKNOWLEDGES(text) and opens_with_verdict(a) == opens_with_verdict(text)
+                    and _first_word(a) != first and not _DOUBLED.match(a)]
             return (self.said.lines.rng.choice(pool) if self.said.lines is not None else pool[0]) if pool else None
         cut = _OPENER_CLAUSE.search(text)
         rest = text[cut.end():].strip() if cut else ""
@@ -1141,7 +1186,9 @@ class TalkerTurn:
         # budget and would never be counted, so a rest that judges when the whole did not is blocked instead.
         if (ACKNOWLEDGES(rest) and not ACKNOWLEDGES(text)) or (opens_with_verdict(rest) and not opens_with_verdict(text)):
             return None
-        return rest[0].upper() + rest[1:]
+        if _DOUBLED.match(rest):
+            rest = _DOUBLED.sub(r"\g<1>, ", rest, count=1).strip()      # "Okay, okay, so ..." after the cut: one "okay"
+        return rest[0].upper() + rest[1:] if rest else None
 
     async def run(self, messages: list[dict[str, Any]], *, turn_id: str, current_slot: str | None,
                   candidate_said: str, tools: list[dict[str, Any]] | None = None, block_screen_claims: bool = False,
@@ -1149,7 +1196,7 @@ class TalkerTurn:
                   quiet_coding: bool = False, block_values: bool = False, values_words_ok: bool = False, limits_revealed: bool = False,
                   block_clarify: bool = False, heard: str = "", hint_step: int = 0, has_code: bool = False,
                   time_talk_ok: bool = True, check_empty_ack: bool = False,
-                  speak_after_tools: bool = False, framing: bool = False, recent: str = "",
+                  speak_after_tools: bool = False, framing: bool = False, recent: str = "", may_reask: bool = True,
                   spoken_before: Sequence[str] = (), verdict_budget: bool = False,
                   echo_of: str = "", trace_reported: bool = False, block_close_coding: bool = False, problem_ahead: bool = False,
                   outline_said: bool = False, confirm_asked: bool = False,
@@ -1164,6 +1211,11 @@ class TalkerTurn:
         self._block_leave_taking = block_leave_taking   # the candidate's questions are opening, nobody has asked one yet: no thanks, no goodbye
         self._known_words = frozenset(w.lower() for w in known_words)    # their name and resume words: never a language switch
         self._reasoning = False                     # a sentence of this turn was reasoning: every later one is dropped too
+        self._tool_text = False
+        self._decided = []
+        self._text_calls = []
+        self._held_end: list[str] = []      # the fixed ending line, said before the turn's flag_conduct(abusive) is known: released once the flag is in
+        self._end_override = False
         self._turn_chars = sum(len(x) for x in spoken_before)
         self._outline_said = outline_said           # the schedule has been given: it is not given again
         self._confirm_asked = confirm_asked         # ...and the check on it was asked: it is asked once per round
@@ -1200,6 +1252,7 @@ class TalkerTurn:
         self._held_ack = None
         self._held_tail = []
         self._held_failure = None
+        self._may_reask = may_reask                 # False on the interviewer's own turns (proactive, fixed lines) and once the round is ending: no one-more-ask (round-2 review k)
         self._speak_after_tools = speak_after_tools  # a reply to the candidate is owed: a model that only calls tools is asked again for the words
         self._fillers_on = fillers_allowed          # off for the greeting: nobody has asked for anything, so "give me a second" means nothing
         result = TurnResult()
@@ -1267,9 +1320,18 @@ class TalkerTurn:
                 self._opener_turn = None
             raise
 
+    def _tools_now(self) -> list[dict[str, Any]]:
+        """The tools offered, narrowed to what the conductor's state allows at this request (tools.ToolExecutor.allowed): a move the plan would refuse is
+        never on the menu (03bc5a6f seq 93). A tools object without the narrowing offers everything."""
+        allowed = getattr(self.tools, "allowed", None)
+        if not callable(allowed):
+            return self._offered
+        narrowed = allowed(self._offered)
+        return narrowed if isinstance(narrowed, list) else self._offered
+
     async def _try(self, chat, messages, with_tools: bool, limit_s: float) -> _Opened:
         """One request, up to its first event. Closes the stream if it fails or is cancelled."""
-        stream = chat.stream(messages, tools=self._offered if with_tools else None)
+        stream = chat.stream(messages, tools=self._tools_now() if with_tools else None)
         try:
             first = await asyncio.wait_for(stream.__anext__(), timeout=limit_s)
         except BaseException:
@@ -1352,6 +1414,11 @@ class TalkerTurn:
                         errors.append(f"{type(exc).__name__}: {exc}")
                         result.attempts.append({"model": getattr(chat, "model", None), "ms": elapsed_ms, "ok": False,
                                                 "error": type(exc).__name__})
+                        if isinstance(exc, LLMBillingError):
+                            # The key is refused or out of credit: the fallback model shares it, a retry repeats the failure and a filler line would only keep
+                            # the candidate waiting. Fail at once; run.py's `_billing_failure` reads "LLMBillingError" from result.error / attempts (audit 2026-12-10).
+                            result.error = errors[-1]
+                            raise TalkerFailed(result.error)
                         continue
                     result.attempts.append({"model": getattr(chat, "model", None), "ms": elapsed_ms, "ok": True})
                     if winner is None:
@@ -1404,6 +1471,8 @@ class TalkerTurn:
         buffer = ""
         deferred: list[str] = []
         wrote = False                                   # the model produced text of its own (even only <silent>)
+        said_real = 0                                   # sentences of it that were let through
+        base_spoken, base_blocked, raw_question = len(result.spoken), len(result.blocked), False     # for the one re-ask below (03bc5a6f seq 70-115)
         try:
             async with aclosing(events()) as incoming:
                 async for event in incoming:
@@ -1414,10 +1483,12 @@ class TalkerTurn:
                         buffer += event.text
                         done, buffer = split_sentences(buffer)
                         for sentence in done:
+                            raw_question = raw_question or sentence.rstrip().endswith("?")
                             if deferred or self._hint_risk(sentence, current_slot, candidate_said):
                                 deferred.append(sentence)       # held with everything after it until the tools are known
                                 continue
                             outs = self._screen(sentence, result, current_slot, candidate_said)
+                            said_real += len(outs)
                             if outs and recovery:
                                 result.spoken.insert(len(result.spoken) - len(outs), recovery)
                                 yield recovery
@@ -1432,6 +1503,10 @@ class TalkerTurn:
                         result.usage, result.provider = event.usage, event.provider
         except LLMUnavailable as exc:
             result.error = str(exc)  # a broken stream mid-reply: keep what was already spoken
+            # ...but not a tail the stream cut off in the middle of a sentence: it would be spoken unterminated ("...so the second pointer would"), audit 2026-12-10.
+            if buffer.strip() and not _SENTENCE_FINAL.search(buffer.rstrip()):
+                buffer = ""
+        raw_question = raw_question or buffer.rstrip().endswith("?")
         holding = False
         if deferred or self._hint_risk(buffer, current_slot, candidate_said):
             deferred.append(buffer)
@@ -1444,6 +1519,19 @@ class TalkerTurn:
             outs = self._screen(buffer, result, current_slot, candidate_said)
         if not holding:
             self._drop_held_ack(result)
+        if self._held_end and self._abuse_flagged:
+            # The model said the fixed ending line and flagged the abuse in the same turn (the flag comes after its words): the line is allowed, once.
+            held, self._held_end, self._end_override = self._held_end, [], True
+            for line in held:
+                result.blocked[:] = [b for b in result.blocked if not (b.get("rule") == "ending_unordered" and b.get("sentence") == line)]
+                outs = [*outs, *self._screen(line, result, current_slot, candidate_said)]
+            self._end_override = False
+        said_real += len(outs)
+        if may_follow_up:
+            # Tool calls the model wrote as text, read cleanly and valid for the tool's schema, run like native ones unless it also made the same call natively.
+            for text_call in self._text_calls:
+                if text_call.name not in {c.name for c in calls} and ToolExecutor.valid_arguments(text_call.name, text_call.arguments):
+                    calls.append(text_call)
         if outs and recovery:
             result.spoken.insert(len(result.spoken) - len(outs), recovery)
             yield recovery
@@ -1451,11 +1539,32 @@ class TalkerTurn:
             yield out
         if not holding and (kept := self._release_soft(result, current_slot, candidate_said)) is not None:
             yield kept
-        if may_follow_up and self._speak_after_tools and calls and not wrote and not result.error:
+        spoken_now = result.spoken[base_spoken:]
+        if (may_follow_up and self._may_reask and not holding and not self._quiet and not result.error and not result.interrupted and raw_question and len(result.blocked) > base_blocked
+                and all("?" not in x and EMPTY_ACK.match(x.strip()) for x in spoken_now)):
+            # Blocking took the content sentence that held the turn's only question and left acknowledgements ("Okay. All right."), with no repair (03bc5a6f
+            # values_aloud seq 70/78/80, name_or_topic seq 110/115). The model is asked ONCE more, with a short note last and no tools; the recursion has
+            # may_follow_up False, so there is no second re-ask. An interrupted turn never gets here (the cancel leaves the generator at its yield above).
+            follow = [*messages, *([{"role": "assistant", "content": " ".join(spoken_now)}] if spoken_now else []), {"role": "system", "content": REASK_ONE_QUESTION}]
+            first_usage, fillers_on = dict(result.usage), self._fillers_on
+            result.usage, self._fillers_on = {}, False          # no "one moment" line after words, and the second call's own figures
+            result.repaired.append(("(its question was blocked: only acknowledgements were left)", "(asked the model once more for one plain question)"))
+            try:
+                async with aclosing(self._generate(follow, result, started, [], current_slot, candidate_said, with_tools=False)) as sentences:
+                    async for sentence in sentences:
+                        yield sentence
+            except TalkerFailed:
+                pass                                        # the acknowledgements stand: the turn is no worse than before
+            finally:
+                result.usage, self._fillers_on = _sum_usage(first_usage, result.usage), fillers_on
+        # (text that was only a tool call written out is no words: the same ask for them, 03bc5a6f seq 38 and 44)
+        if may_follow_up and self._speak_after_tools and calls and (not wrote or (self._tool_text and said_real == 0 and not holding)) and not result.error:
             # Tool calls and no words (some models do this on most turns): the tools stay held and run after the speech, as always; the words
             # come from one more request to the same chats (same hedging and failover) with no tools offered, told what was decided.
             decided = "; ".join(_decision_line(call) for call in calls)
             follow = [*messages, {"role": "assistant", "content": f"I decided: {decided}"}, {"role": "system", "content": SPEAK_AFTER_TOOLS}]
+            self._tool_text = False                 # the cut of a tool-call text belongs to the first request only
+            self._decided = list(calls)
             first_usage, spoke_before = dict(result.usage), len(result.spoken)
             result.usage = {}                       # the second call's own figures: a call that yields no "done" must not count the first twice
             try:
@@ -1465,6 +1574,7 @@ class TalkerTurn:
             except TalkerFailed as exc:
                 self._held_failure = exc            # the decided tool calls still run: run() raises this once they have
             result.usage = _sum_usage(first_usage, result.usage)
+            self._decided = []
             result.spoke_after_tools = len(result.spoken) > spoke_before
 
     def _screen(self, sentence: str, result: TurnResult, current_slot: str | None, candidate_said: str) -> list[str]:
@@ -1528,6 +1638,8 @@ class TalkerTurn:
                 result.blocked.append({"sentence": sentence, "rule": "unrecorded_hint", "match": APPROACH_SUGGESTION.search(sentence).group(0)})
             elif kind == "judge" and gave_hint:
                 result.blocked.append({"sentence": sentence, "rule": "hint_grades", "match": JUDGES_THEIR_IDEA.search(sentence).group(0)})
+            elif kind == "pull_up" and not _screen_tool_made(result) and not any(c.name in _PUTS_ON_SCREEN for c in self._decided):
+                result.blocked.append({"sentence": sentence, "rule": "screen_claim", "match": PULLS_UP.search(sentence).group(0)})
             elif kind == "coding" and not moved:
                 result.blocked.append({"sentence": sentence, "rule": "coding_already_on", "match": ANNOUNCES_CODING.search(sentence).group(0)})
             else:
@@ -1556,6 +1668,8 @@ class TalkerTurn:
             return None
         if "?" in sentence:
             return None                                  # a question asks, it never hands over an approach, a grade or a move
+        if PULLS_UP.search(sentence):
+            return "pull_up"
         said = " ".join([self._echo_of, candidate_said or ""]).lower()
         if self._shown_number is not None and ANNOUNCES_CODING.search(sentence):
             return "coding"
@@ -1581,6 +1695,26 @@ class TalkerTurn:
         result.blocked.append({"sentence": held, "rule": rule, "match": "gives their answer back to them" if rule == "echo" else "a verdict again"})
         return []
 
+    def _end_allowed(self) -> bool:
+        """The round may be said to end: the conductor's state (tools.end_allowed), or the candidate has just said goodbye themselves."""
+        allowed = getattr(self.tools, "end_allowed", None)
+        if not callable(allowed):
+            return True
+        return self._end_override or bool(allowed()) or ends_with_goodbye(self._echo_of)
+
+    def _coding_started(self) -> bool:
+        started = getattr(self.tools, "coding_started", None)
+        return bool(started()) if callable(started) else False
+
+    def _promises_not_in_plan(self, text: str, parts: set[str]) -> set[str]:
+        """The parts a sentence promises that the plan no longer has (tools.remaining_parts). A spoken outline's own areas are checked by outline_mismatch."""
+        remaining = getattr(self.tools, "remaining_parts", None)
+        if not callable(remaining):
+            return set()
+        if text.rstrip().endswith("?"):
+            return set()          # a question about their project or fundamentals is asked now: it promises nothing
+        return parts - remaining()
+
     @staticmethod
     def _asks_beside_the_problem(text: str, said: Sequence[str]) -> bool:
         """The sentence is a question after the turn said "let's get into the coding now" (the problem is coming, the question is about
@@ -1596,6 +1730,14 @@ class TalkerTurn:
             return None
         original = text
         raw_chars, self._turn_chars = self._turn_chars, self._turn_chars + len(text)
+        if self._tool_text or (cue := text_tool_call_cue(text)) is not None:
+            # A tool call or a tool result written as text is never speech (03bc5a6f seq 38 and 44). Where the tool and its arguments read cleanly the call
+            # is recovered and run like a native one (the run() loop skips a tool the model also called natively); the rest of the turn is cut, as for reasoning.
+            if not self._tool_text and (parsed := parse_text_tool_call(text, TOOL_NAMES - {"log_turn"})) is not None:
+                self._text_calls.append(ToolCall(f"text_{len(self._text_calls)}", parsed[0], parsed[1]))
+            result.blocked.append({"sentence": text, "rule": "tool_call_text", "match": "a tool call or its result written as text" if self._tool_text else cue})
+            self._tool_text = True
+            return None
         if self._reasoning or is_reasoning(text, raw_chars):
             self._reasoning = True
             result.blocked.append({"sentence": text, "rule": "reasoning_aloud", "match": "private reasoning, not speech to the candidate"})
@@ -1611,6 +1753,25 @@ class TalkerTurn:
             # is dropped. The one exception is a length that exactly matches one the current problem states.
             result.blocked.append({"sentence": text, "rule": "time_spoken", "match": "gives a length of time"})
             return None
+        if announces_end(text) and not self._end_allowed():       # even the fixed ending line: 03bc5a6f seq 133 was the abuse_end line, worded by the model
+            # The round is not ending (no end order, not in the closing): the interviewer never says it is, or takes leave (03bc5a6f seq 133: "I'm going to
+            # end the interview here because of that remark. Thank you for your time." Conduct endings come from the conduct ledger, as the fixed line).
+            result.blocked.append({"sentence": text, "rule": "ending_unordered", "match": "says the round is ending without an end order"})
+            if _is_end_line(text):
+                self._held_end.append(text)       # unless the turn then flags abuse: the fixed line is the one ending (see run())
+            return None
+        if (parts := promised_parts(text)) and (missing := self._promises_not_in_plan(text, parts)):
+            # A promise of later parts the plan does not have (03bc5a6f seq 10: "your Relay project, then a few quick fundamentals" in a 30-minute round).
+            result.blocked.append({"sentence": text, "rule": "outline_mismatch", "match": f"promises {', '.join(sorted(missing))}, which the plan does not have"})
+            return None
+        if announces_coding_now(text) and self._coding_started():
+            # Already in the coding part: "let's get into the coding now" is false (03bc5a6f seq 93, said beside a move to the second problem). The clause is
+            # cut and what else the sentence says is kept.
+            if not (fixed := strip_coding_now(text)):
+                result.blocked.append({"sentence": text, "rule": "coding_again", "match": "announces the coding part while it is under way"})
+                return None
+            result.repaired.append((text, fixed))
+            text, original = fixed, fixed
         if (fixed := repair_stumble(text)) != text:
             result.repaired.append((text, fixed))
             text, original = fixed, repair_stumble(original)
@@ -1820,6 +1981,9 @@ class TalkerTurn:
             return None
         if len(again := self.said.question_loop(text)) >= LOOP_AT:
             result.blocked.append({"sentence": text, "rule": "question_loop", "match": again[-1]})
+            return None
+        if self.held_ask is not None and (earlier := self.held_ask(text)):
+            result.blocked.append({"sentence": text, "rule": "question_loop", "match": earlier})
             return None
         v3 = self.guard.check_requirement(text, current_slot=current_slot)
         if not v3.ok:

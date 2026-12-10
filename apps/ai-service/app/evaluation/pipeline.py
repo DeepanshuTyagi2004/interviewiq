@@ -15,7 +15,7 @@ from dataclasses import asdict
 from app.blueprint import store as blueprint_store
 from app.config import Settings
 from app.evaluation import graders, inputs, practice, report, store
-from app.evaluation.graders import GradingError, build_eval_chats
+from app.evaluation.graders import GradingError, UsageMeter, build_eval_chats
 from app.evaluation.models import EvaluationRunRequest, PartGrade, SessionMeta, Synthesis
 from app.evaluation.score import (Adjustment, PartScore, ScoreResult, adjustments as make_adjustments, compute, part_shares,
                                   unscorable_reason)
@@ -276,11 +276,13 @@ async def _pipeline(run_id: str, req: EvaluationRunRequest, settings: Settings) 
             pastes.setdefault(o, []).append(p)
 
     chat_a, chat_b, chat_c = chat_factory(settings)
+    meter = UsageMeter()
+    chat_a, chat_b, chat_c, synth_chat = meter.wrap(chat_a, "A"), meter.wrap(chat_b, "B"), meter.wrap(chat_c, "C"), meter.wrap(chat_a, "synthesis")
     bank = await practice.load_bank(meta.round_type)                    # loaded once: the tag vocabulary and the practice step both use it
     vocab = practice.tag_vocabulary(bank)
     graded = await graders.grade_round(chat_a, chat_b, chat_c, parts, meta, pastes=pastes, profile=req.candidate_profile or None, vocab=vocab)
     merged = graded.merged
-    synthesis, fallback_error = await graders.synthesize_or_fallback(chat_a, parts, merged, stats, meta, vocab)
+    synthesis, fallback_error = await graders.synthesize_or_fallback(synth_chat, parts, merged, stats, meta, vocab)
 
     synthesis_fallback = fallback_error is not None
     ran = [p for p in parts if p.ran]
@@ -319,7 +321,7 @@ async def _pipeline(run_id: str, req: EvaluationRunRequest, settings: Settings) 
     raw = {"disagreements": graded.disagreements, "synthesis_fallback": synthesis_fallback, "synthesis_fallback_error": fallback_error,
            "salvaged": {pid: g.salvage_notes for pid, g in merged.items() if g.salvage_notes},
            "graders": {pid: {v: g.model_dump(mode="json") for v, g in by.items()} for pid, by in graded.raw.items()}}
-    await store.update_run(run_id, {"raw": raw, "arithmetic": arithmetic, "outcome": result.outcome})
+    await store.update_run(run_id, {"raw": raw, "arithmetic": arithmetic, "outcome": result.outcome, "usage": meter.doc()})
     return {"result": _result(version, result.outcome, result.score, result.verdict, meta.pass_mark), "outcome": result.outcome}
 
 
@@ -359,7 +361,8 @@ async def _dispute_pipeline(run_id: str, req: EvaluationRunRequest, settings: Se
         raise RunError("invalid_grades", f"no {d.target_type} {d.target_id} in this evaluation")
     part = next(p for p in parts if p.part_id == part_id)
 
-    chat_c = chat_factory(settings)[2]
+    meter = UsageMeter()
+    chat_c = meter.wrap(chat_factory(settings)[2], "recheck")
     decision, new_score, explanation = await graders.recheck(chat_c, part, raw[part_id], d, req.meta)
     new_score = max(new_score, old)                                   # a re-check keeps or raises, never lowers
     if decision == "revised" and new_score > old:
@@ -386,5 +389,5 @@ async def _dispute_pipeline(run_id: str, req: EvaluationRunRequest, settings: Se
                                  "session_id": req.session_id, "candidate_id": req.candidate_id, "version": version, "run_id": run_id,
                                  "created_at": store.iso(), "outcome": result.outcome, "report": doc,
                                  "merged": {k: g.model_dump(mode="json") for k, g in merged.items()}, "disputes": disputes})
-    await store.update_run(run_id, {"outcome": result.outcome, "arithmetic": {"dispute": disputes[-1], "score": result.score}})
+    await store.update_run(run_id, {"outcome": result.outcome, "arithmetic": {"dispute": disputes[-1], "score": result.score}, "usage": meter.doc()})
     return {"result": _result(version, result.outcome, result.score, result.verdict, req.meta.pass_mark), "outcome": result.outcome}

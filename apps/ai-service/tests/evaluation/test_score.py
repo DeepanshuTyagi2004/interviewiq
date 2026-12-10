@@ -75,12 +75,12 @@ def test_conduct_warning_is_one():
     assert total(AdjustmentInputs(conduct_warnings=[{"kind": "warning"}])) == -1.0
 
 
-def test_abuse_is_seven_auto_fail_and_floors_at_one():
+def test_abuse_is_seven_auto_fail_and_floors_at_zero():
     adj = adjustments(AdjustmentInputs(abuse=[{"turn_id": 4, "at": 1.0}]))
     assert [(a.kind, a.label, a.delta) for a in adj] == [("conduct_abuse", "Abusive language", -7.0)]
     r = compute([dsa(8.0)], adj, 7.0, "dsa", True)
     assert r.outcome == "auto_fail" and r.score == 1.0
-    assert compute([dsa(1.0)], adjustments(AdjustmentInputs(abuse=[{}], away_overstays=[{}])), 7.0, "dsa", True).score == 1.0
+    assert compute([dsa(1.0)], adjustments(AdjustmentInputs(abuse=[{}], away_overstays=[{}])), 7.0, "dsa", True).score == 0.0
 
 
 def test_conduct_paste_overstay():
@@ -104,7 +104,7 @@ def test_cap_not_reported_when_not_binding():
 
 def test_passed_and_clamp():
     assert compute([dsa(9.5)], [Adjustment("bonus_solved", "x", 0.3)], 7.0, "dsa", False).outcome == "passed"
-    assert compute([dsa(1.0)], [Adjustment("x", "x", -3.0)], 7.0, "dsa", False).score == 1.0
+    assert compute([dsa(1.0)], [Adjustment("x", "x", -3.0)], 7.0, "dsa", False).score == 0.0
 
 
 def test_verdict_bands():

@@ -106,8 +106,12 @@ LINES: dict[str, tuple[str, ...]] = {
     "line_check": ("Yes, I'm here.", "I can hear you fine.", "You're coming through fine.", "I hear you loud and clear."),
     "yield": ("Sorry, go ahead.", "Please, go ahead.", "Oh, you go ahead.", "Carry on, please."),
     "go_ahead": ("Sure, go ahead.", "Okay, go ahead.", "Alright, go ahead.", "Go ahead, please."),
-    "neutral": ("Could you say a bit more about that?", "What's your thinking there?", "Where would you take it from here?", "How would you approach that?",
+    "neutral": ("Could you say a bit more about that?", "What's your thinking there?", "Where would you take it from here?", "What do you make of it so far?",
                 "What would you try next?"),
+    # The fill when every sentence of the reply was blocked and the candidate's last turn ASKED something (audit 2026-12-10; 3e574171 heard "How would you
+    # approach that?" four times after their questions). Keyed "neutral:question": `keys_of("neutral")` includes it, so `matches("neutral", ...)` (trace check, filler counts) still knows them.
+    "neutral:question": ("Sorry, could you put that question once more?", "Could you ask that again, so I answer it properly?",
+                         "Could you say that once more for me, so I get it right?", "Can you repeat the question for me?"),
     "backchannel": ("Mm-hmm.", "Mm.", "Right.", "Yeah.", "Okay."),
     "proctor_end": ("I'm going to end the interview here, because of repeated screen switching. Thank you for your time.",
                     "I'm ending the interview here, because you have repeatedly left the screen. Thank you for your time.",
@@ -180,7 +184,8 @@ _FORMS = _index()
 def keys_of(key: str) -> list[str]:
     """`key` itself, or every key of the group it names ("put_up" is put_up:first, put_up:second, ...)."""
     if key in LINES:
-        return [key, *(k for k in LINES if k.startswith(key + "@"))]       # the pack wordings of the same line count too
+        # the pack wordings of the same line count too, and a sub-pool of the same line ("neutral:question" is a neutral fill)
+        return [key, *(k for k in LINES if k.startswith(key + "@") or k.startswith(key + ":"))]
     return [k for k in LINES if k.startswith(key + ":")]
 
 

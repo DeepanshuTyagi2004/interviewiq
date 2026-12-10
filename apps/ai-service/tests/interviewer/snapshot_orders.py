@@ -49,6 +49,7 @@ def record_dsa_orders() -> list[dict]:
     c.current().turns = 2
     ask("resist"); take("keep_problem on problem 2")
     ask("end_coding"); take("end coding")
+    c.consume([o for o in c.pending_orders() if o.kind == "problem_line"])      # a check-in waits for a put-up line still pending (invariant 10): it is said by now
     clock.advance(1500)
     c.tick(); take("tick")
     # A swap for a reserve: the change on the last planned problem.

@@ -222,6 +222,9 @@ class Settings(BaseSettings):
     evaluation_model: str = Field("deepseek/deepseek-v4.1-flash-1017", alias="EVALUATION_MODEL")
     evaluation_model_b: str | None = Field(None, alias="EVALUATION_MODEL_B")
     evaluation_tiebreak_model: str | None = Field(None, alias="EVALUATION_TIEBREAK_MODEL")
+    # Reasoning effort of the graders and the synthesis (split from INTERVIEWER_DIRECTOR_REASONING on 2026-12-10, default = what they effectively
+    # used before: "medium"), so changing the director's setting never changes grading.
+    evaluation_reasoning: str = Field("medium", alias="EVALUATION_REASONING")
     evaluation_timeout_s: float = Field(90.0, alias="EVALUATION_TIMEOUT_S")
     evaluation_max_parallel_runs: int = Field(2, alias="EVALUATION_MAX_PARALLEL_RUNS")
     evaluation_run_timeout_seconds: float = Field(1200.0, alias="EVALUATION_RUN_TIMEOUT_SECONDS")
@@ -236,7 +239,10 @@ class Settings(BaseSettings):
     # "none" turns reasoning off on the speaking path; anything else is sent as OpenRouter's reasoning effort.
     interviewer_talker_reasoning: str = Field("none", alias="INTERVIEWER_TALKER_REASONING")
     interviewer_director_model: str = Field("deepseek/deepseek-v4.1-flash-1017", alias="INTERVIEWER_DIRECTOR_MODEL")
-    interviewer_director_reasoning: str = Field("medium", alias="INTERVIEWER_DIRECTOR_REASONING")
+    # CHANGED 2026-12-10: the default was "medium" and is now "low" (03bc5a6f: 44 % of the director's completion tokens were reasoning, ~2.4 s per
+    # brief, over 55 briefs). Set INTERVIEWER_DIRECTOR_REASONING=medium to restore the old behaviour. The post-interview graders no longer read
+    # this setting: they use EVALUATION_REASONING below.
+    interviewer_director_reasoning: str = Field("low", alias="INTERVIEWER_DIRECTOR_REASONING")
     # Sampling temperature (decided 2026-10-18): moderate for the speaking path so two interviewers do not say the same words, low for the director.
     interviewer_talker_temperature: float = Field(0.7, alias="INTERVIEWER_TALKER_TEMPERATURE", ge=0.0, le=2.0)
     interviewer_director_temperature: float = Field(0.2, alias="INTERVIEWER_DIRECTOR_TEMPERATURE", ge=0.0, le=2.0)
@@ -262,13 +268,19 @@ class Settings(BaseSettings):
     # the interviewer keeps trying (saying short fillers meanwhile) before giving up on a reply.
     interviewer_talker_timeout_seconds: float = Field(3.0, alias="INTERVIEWER_TALKER_TIMEOUT_SECONDS", gt=0)
     interviewer_talker_deadline_seconds: float = Field(32.0, alias="INTERVIEWER_TALKER_DEADLINE_SECONDS", gt=0)
-    interviewer_director_timeout_seconds: float = Field(45.0, alias="INTERVIEWER_DIRECTOR_TIMEOUT_SECONDS", gt=0)
+    # One director call (was 45 s, then the fallback another 45 s: a brief could be 90 s late and was billed twice; 03bc5a6f used a 27.9 s brief).
+    # The fallback model only runs while INTERVIEWER_DIRECTOR_TOTAL_BUDGET_SECONDS (both calls together) has time left.
+    interviewer_director_timeout_seconds: float = Field(15.0, alias="INTERVIEWER_DIRECTOR_TIMEOUT_SECONDS", gt=0)
+    interviewer_director_total_budget_seconds: float = Field(25.0, alias="INTERVIEWER_DIRECTOR_TOTAL_BUDGET_SECONDS", gt=0)
     # Reply latency. OpenRouter's `session_id` is its sticky-routing key: every turn of a round then goes to the same upstream provider, so
     # its prompt cache (the 5-9k token prefix) is hit instead of rebuilt (docs: "Sticky sessions expire after 10 minutes of inactivity").
     interviewer_sticky_routing: bool = Field(True, alias="INTERVIEWER_STICKY_ROUTING")
     # Optional hard pin: comma-separated OpenRouter provider names tried in this order for the talker ("" = latency-sorted routing).
     # OpenRouter disables sticky routing when `order` is set, so the first healthy name is the sticky choice; fallbacks stay allowed.
     interviewer_talker_provider_order: str = Field("", alias="INTERVIEWER_TALKER_PROVIDER_ORDER")
+    # The same pin for the director ("" = latency-sorted routing, then the first provider that answers is kept for the round). A cache hit needs the
+    # same upstream provider every time: 03bc5a6f's director cached 53 % of its 13k-token prompts.
+    interviewer_director_provider_order: str = Field("", alias="INTERVIEWER_DIRECTOR_PROVIDER_ORDER")
     # A max_tokens=1 request sent when the interviewer joins and when the candidate enters the room, so the greeting does not pay
     # the cold first call (a round measured 4.4 s with no cached tokens).
     interviewer_warm_up: bool = Field(True, alias="INTERVIEWER_WARM_UP")
@@ -281,11 +293,25 @@ class Settings(BaseSettings):
     interviewer_stt_provider: str = Field("sarvam", alias="INTERVIEWER_STT_PROVIDER")
     sarvam_stt_stream_type: str = Field("balanced", alias="SARVAM_STT_STREAM_TYPE")
     sarvam_stt_min_silence_ms: int | None = Field(None, alias="SARVAM_STT_MIN_SILENCE_MS", ge=0)
+    # Sarvam realtime output mode (livekit-plugins-sarvam STTRealtime: transcribe | translate | verbatim | translit | codemix; it was left at the plugin's
+    # "transcribe"). The candidate speaks Hinglish: codemix keeps English words in English inside Hindi speech. `language` is the BCP-47 code the stream
+    # starts with, or "auto" for Sarvam's own language identification (the plugin's list; the turn detector then looks its threshold up by the language Sarvam reports).
+    sarvam_stt_mode: str = Field("codemix", alias="SARVAM_STT_MODE")
+    sarvam_stt_language: str = Field("en-IN", alias="SARVAM_STT_LANGUAGE")
     # Turn-taking (decided 2026-10-18). LiveKit's built-in turn detector (local model, no download) scores from the candidate's audio whether they
     # have finished. A turn it judges finished is committed after this many seconds of silence (it was a flat 1.0 s); one it judges unfinished
     # waits the 3 s ceiling (`agent.ENDPOINTING_MAX_DELAY_S`). Off = no detector and a flat 1.0 s wait. See the comment above TURN_HANDLING in app/interviewer/agent.py.
     interviewer_turn_detector: bool = Field(True, alias="INTERVIEWER_TURN_DETECTOR")
     interviewer_endpointing_min_delay_seconds: float = Field(0.5, alias="INTERVIEWER_ENDPOINTING_MIN_DELAY_SECONDS", gt=0)
+    # While a problem is current (coding, thinking aloud, design) the short wait is longer: a candidate who thinks aloud pauses mid-sentence and a
+    # reply started on that pause was cut by their next word ten times in live round 03bc5a6f. The conversation parts (greeting, small talk, intro,
+    # questions) keep the setting above. 0 = no phase switch (the setting above applies throughout). The run changes it live (agent.LiveKitSpeaker).
+    interviewer_endpointing_problem_delay_seconds: float = Field(1.5, alias="INTERVIEWER_ENDPOINTING_PROBLEM_DELAY_SECONDS", ge=0)
+    # How the voice treats the candidate speaking over it: "adaptive" (an ML check that lets "hmm"/"okay" pass as backchannel), "vad" (plain voice
+    # activity) or "auto" (the library's environment default, which is plain voice activity in a production worker). See agent.interruption_options.
+    interviewer_interruption_mode: Literal["adaptive", "vad", "auto"] = Field("adaptive", alias="INTERVIEWER_INTERRUPTION_MODE")
+    # The turn detector's version: "" lets the library choose (the local v1-mini in a production worker, the cloud v1 on LiveKit Cloud or in dev mode), or v1 / v1-mini.
+    interviewer_turn_detector_version: str = Field("", alias="INTERVIEWER_TURN_DETECTOR_VERSION")
     # The detector's "this turn is unfinished" line: a score under it waits the long ceiling. The server's calibrated default
     # (0.56 seen live) read short finished replies ("Yes, Ashwin." 0.28, "I don't know." 0.31) as unfinished: each waited 3 s
     # (decided 2026-10-18). 0 = keep the server's default.
@@ -396,6 +422,11 @@ class Settings(BaseSettings):
     # stay around 3500 or no call can ever be scheduled. Truncated replies get a repair round plus
     # BLUEPRINT_TRANSIENT_RETRIES fresh attempts instead of a bigger budget.
     blueprint_max_output_tokens: int = Field(3500, alias="BLUEPRINT_MAX_OUTPUT_TOKENS", ge=1024, le=16000)
+    # The OpenRouter (smart tier) cap for the same stages. No ledger limits it, and a playbook from
+    # claude-haiku-5.5 runs ~6-8k completion tokens: under Groq's 3500 every reply was cut off, no JSON
+    # could be salvaged and prep failed (2026-12-10, session 03bc5a6f).
+    blueprint_openrouter_max_output_tokens: int = Field(12000, alias="BLUEPRINT_OPENROUTER_MAX_OUTPUT_TOKENS",
+                                                        ge=1024, le=32000)
     # One routed call, Gemini included (it gets 60% of this, then the free-tier chain gets the rest).
     blueprint_deadline_seconds: float = Field(300.0, alias="BLUEPRINT_DEADLINE_SECONDS", ge=10)
     blueprint_groq_stage_seconds: float = Field(120.0, alias="BLUEPRINT_GROQ_STAGE_SECONDS", ge=5)

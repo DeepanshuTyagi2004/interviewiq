@@ -76,6 +76,12 @@ JUDGE_QUESTIONS: dict[str, dict] = {
         "Manner is neutral; it neither fits nor clashes with the shape.",
         "Manner fits the shape with a minor slip.",
         "Manner fits the shape throughout."]),
+    "round_fit": _q("Do the interviewer's rules, persona and questions fit this round type (a design round never asks for code, a behavioural round probes the candidate's own examples deeply, an online assessment gives no hints)?", [
+        "Wrong for the round type; for example code asked in a design round or hints given in an assessment.",
+        "Several rules or questions belong to another round type.",
+        "Mostly the right round type with a few strays.",
+        "Fits the round type with a minor slip.",
+        "Rules, persona and questions fit the round type throughout."]),
     "overall": _q("Overall, how close is this blueprint to a real interview at this company?", [
         "Would mislead or confuse the candidate.",
         "Poor; artificial in many places.",

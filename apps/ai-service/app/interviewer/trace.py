@@ -1,17 +1,23 @@
 """Replay a live interview's decisions (spec §9.3):
     .venv/bin/python -m app.interviewer.trace <session_id>
+    .venv/bin/python -m app.interviewer.trace --file RECORD.json [--findings-only]      (a saved run record: no Mongo, no network)
 Prints every turn with its decision, orders, guard blocks, tool calls and timings, and every brief. An interviewer turn shows
 what was meant; when the voice reported otherwise it also shows what the candidate heard: "(never played)" for a turn dropped
-before its audio started, and a HEARD line with the part played of a turn that was cut off."""
+before its audio started, and a HEARD line with the part played of a turn that was cut off. It ends with a FINDINGS section: every finding of
+`tracecheck.check_record` over the run (check, seq, severity, detail), and the exit status is 1 when any finding is a `fail` (0 otherwise)."""
 from __future__ import annotations
 
 import argparse
 import asyncio
+import json
+import sys
+from pathlib import Path
 from typing import Any
 
 from app.config import get_settings
 from app.db import mongo
 from app.interviewer.store import MongoStore
+from app.interviewer.tracecheck import check_record
 
 
 def render(run: dict[str, Any] | None, turns: list[dict[str, Any]], briefs: list[dict[str, Any]]) -> list[str]:
@@ -67,20 +73,82 @@ def render(run: dict[str, Any] | None, turns: list[dict[str, Any]], briefs: list
     return lines
 
 
+def session_record(run: dict[str, Any] | None, turns: list[dict[str, Any]], briefs: list[dict[str, Any]]) -> dict[str, Any]:
+    """A real session wrapped like a rehearsal record for the trace checks: its turns and briefs, and from the run's last checkpoint the plan's parts (with their
+    clock, hint step and ended_by), the flow log, the director's signals, the gave-up parts, the granted extensions, the plan changes and the outline's promises.
+    The blueprint's arc is not in the run document (only its id), so `outline_not_in_plan` runs on the parts alone for a real session."""
+    run = run or {}
+    cp = run.get("checkpoint") or {}
+    return {"session_id": run.get("session_id"), "started_at": run.get("started_at"), "ended_at": run.get("ended_at"), "shape_id": run.get("shape_id", "classic"),
+            "turns": turns, "briefs": briefs, "items": cp.get("items") or [], "flow_log": cp.get("flow_log") or [], "follow_ups": cp.get("follow_ups") or {},
+            "end_reason": run.get("end_reason"), "promises": cp.get("promises"), "signals": cp.get("signals") or {}, "gave_up_items": cp.get("gave_up_items") or [],
+            "cut_ins": run.get("cut_ins") or [], "extensions": cp.get("extensions") or {}, "plan_changes": cp.get("plan_changes") or [], "board_summary": (run.get("mirror") or {}).get("board_summary") or ""}
+
+
+def findings_section(record: dict[str, Any]) -> tuple[list[str], int]:
+    """The FINDINGS lines of a record and how many of them are fails."""
+    findings = check_record(record)
+    fails = sum(1 for f in findings if f["severity"] == "fail")
+    lines = ["", f"FINDINGS: {fails} fail, {len(findings) - fails} other ({len(findings)} in all)"]
+    lines += [f"  {f['check']:<29} seq {f['seq']:>4}  {f['severity'].upper():<5} {f['detail']}" for f in findings]
+    return lines, fails
+
+
+def render_record(record: dict[str, Any]) -> list[str]:
+    run = {"session_id": record.get("session_id", "-"), "started_at": record.get("started_at"), "ended_at": record.get("ended_at"), "end_reason": record.get("end_reason")}
+    return render(run, record.get("turns") or [], record.get("briefs") or [])
+
+
 async def timeline(session_id: str, store: MongoStore | None = None) -> list[str]:
     s = store or MongoStore()
     return render(await s.load_run(session_id), await s.turns(session_id), await s.briefs(session_id))
 
 
-async def _main(session_id: str) -> None:
+async def load_session_record(session_id: str, store: MongoStore | None = None) -> dict[str, Any] | None:
+    s = store or MongoStore()
+    run = await s.load_run(session_id)
+    return None if run is None else session_record(run, await s.turns(session_id), await s.briefs(session_id))
+
+
+async def _main(session_id: str) -> int:
     await mongo.connect(get_settings())
     try:
-        print("\n".join(await timeline(session_id)))
+        record = await load_session_record(session_id)
     finally:
         await mongo.close()
+    if record is None:
+        print("no live run for this session")
+        return 1
+    return report(record)
+
+
+def report(record: dict[str, Any], findings_only: bool = False) -> int:
+    """Print the round (unless `findings_only`) and its FINDINGS; the exit status: 1 when any finding fails."""
+    lines, fails = findings_section(record)
+    print("\n".join(([] if findings_only else render_record(record)) + lines))
+    return 1 if fails else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Replay a live interview and check it.")
+    parser.add_argument("session_id", nargs="?", help="a live session's id (reads Mongo)")
+    parser.add_argument("--file", help="a saved run record (JSON) to check instead: no Mongo, no network")
+    parser.add_argument("--findings-only", action="store_true", help="print only the FINDINGS section")
+    args = parser.parse_args(argv)
+    if args.file:
+        try:
+            record = json.loads(Path(args.file).read_text())
+        except (OSError, ValueError) as exc:
+            print(f"cannot read {args.file} as JSON: {exc}", file=sys.stderr)
+            return 2
+        if not isinstance(record, dict) or not isinstance(record.get("turns"), list):
+            print(f"{args.file} is not a run record (a JSON object with a 'turns' list): nothing to check", file=sys.stderr)
+            return 2
+        return report(record, args.findings_only)
+    if not args.session_id:
+        parser.error("give a session id or --file RECORD.json")
+    return asyncio.run(_main(args.session_id))
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument("session_id")
-    asyncio.run(_main(parser.parse_args().session_id))
+    sys.exit(main())

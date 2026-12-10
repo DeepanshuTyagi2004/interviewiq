@@ -1,5 +1,6 @@
 import asyncio
 
+from app.interviewer.lines import matches
 from app.interviewer.simulate import simulate
 from tests.interviewer.fakes import FakeChat, say, state_of
 from tests.interviewer.fixtures import blueprint, context
@@ -25,7 +26,9 @@ def test_simulates_a_short_round_through_to_the_end():
     assert run.finished.is_set() and run.d.api.ended[0][1] == "candidate_ended"
     assert any(l.startswith("INTERVIEWER: Hi, I'm Siddharth.") for l in lines_out)
     assert any("panel.show_problem" in l and "Problem 1" in l for l in lines_out)
-    assert any("I noticed you switched tabs" in l for l in lines_out)
+    # The warning is said by the run in fixed words (decided 2026-10-18), not by the model's own wording of it.
+    assert any(l.startswith("INTERVIEWER: ") and matches("violation:tab_hidden", l.removeprefix("INTERVIEWER: ")) for l in lines_out)
+    assert not any("I noticed you switched tabs" in l for l in lines_out)
 
 
 def test_activity_commands_and_speech_timing_reach_the_digest_the_talker_sees():

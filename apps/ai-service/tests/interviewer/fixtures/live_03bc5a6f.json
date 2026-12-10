@@ -1,0 +1,4171 @@
+{
+ "session_id": "00000000-0000-4000-8000-0000000003bc",
+ "candidate_id": "00000000-0000-4000-8000-000000000001",
+ "shape_id": "chat_first",
+ "round_minutes": 30,
+ "end_reason": "ended_by_interviewer",
+ "arc": [
+  [
+   "greeting",
+   1,
+   ""
+  ],
+  [
+   "small_talk",
+   3,
+   ""
+  ],
+  [
+   "candidate_intro",
+   2,
+   ""
+  ],
+  [
+   "core",
+   28,
+   ""
+  ],
+  [
+   "candidate_questions",
+   4,
+   ""
+  ],
+  [
+   "wrap_up",
+   1,
+   ""
+  ]
+ ],
+ "probes": [],
+ "promises": {
+  "fundamentals:databases": "open",
+  "fundamentals:Java": "open",
+  "projects:Atlas": "open"
+ },
+ "signals": {
+  "core-1": "struggling",
+  "core-2": "adequate"
+ },
+ "gave_up_items": [],
+ "extensions": {
+  "core-2": 180.0
+ },
+ "plan_changes": [
+  {
+   "op": "move_on",
+   "target": "core-1",
+   "reason": "Seven minutes in, no approach stated, the same question unanswered across several asks, and he has twice tried to leave the problem. Nothing more to get here.",
+   "minutes": 0,
+   "position": 4,
+   "at": 1519.968
+  },
+  {
+   "op": "extend",
+   "target": "core-2",
+   "reason": "",
+   "minutes": 3,
+   "position": 5,
+   "at": 1759.214
+  }
+ ],
+ "flow_log": [
+  {
+   "move": "go_to",
+   "target": "candidate_intro",
+   "why": "inferred from the interviewer's words",
+   "ok": true,
+   "at": 1040.313
+  }
+ ],
+ "items": [
+  {
+   "item_id": "greeting",
+   "kind": "phase",
+   "phase": "greeting",
+   "max_seconds": 60,
+   "slot_id": null,
+   "status": "done",
+   "started_at": 999.994,
+   "ended_at": 1000.839,
+   "ended_by": "Greeting done, moving to small talk.",
+   "hint_step": 0,
+   "turns": 0,
+   "must": false,
+   "bonus": false,
+   "origin": "plan",
+   "title": "",
+   "coded": false
+  },
+  {
+   "item_id": "small_talk",
+   "kind": "phase",
+   "phase": "small_talk",
+   "max_seconds": 180,
+   "slot_id": null,
+   "status": "done",
+   "started_at": 1000.839,
+   "ended_at": 1040.313,
+   "ended_by": "interviewer: inferred from the interviewer's words",
+   "hint_step": 0,
+   "turns": 3,
+   "must": false,
+   "bonus": false,
+   "origin": "plan",
+   "title": "",
+   "coded": false
+  },
+  {
+   "item_id": "candidate_intro",
+   "kind": "phase",
+   "phase": "candidate_intro",
+   "max_seconds": 120,
+   "slot_id": null,
+   "status": "done",
+   "started_at": 1040.313,
+   "ended_at": 1062.956,
+   "ended_by": "Candidate gave a brief intro and wants to move to coding; proceeding to problem 1.",
+   "hint_step": 0,
+   "turns": 2,
+   "must": true,
+   "bonus": false,
+   "origin": "plan",
+   "title": "",
+   "coded": false
+  },
+  {
+   "item_id": "core-1",
+   "kind": "slot",
+   "phase": "core",
+   "max_seconds": 900,
+   "slot_id": "core-1",
+   "status": "done",
+   "started_at": 1063.346,
+   "ended_at": 1523.858,
+   "ended_by": "Conductor ordered move_on; problem 1 time is up and candidate never gave a usable approach.",
+   "hint_step": 0,
+   "turns": 57,
+   "must": true,
+   "bonus": false,
+   "origin": "plan",
+   "title": "",
+   "coded": true
+  },
+  {
+   "item_id": "core-2",
+   "kind": "slot",
+   "phase": "core",
+   "max_seconds": 736,
+   "slot_id": "core-2",
+   "status": "active",
+   "started_at": 1523.858,
+   "ended_at": null,
+   "ended_by": null,
+   "hint_step": 0,
+   "turns": 31,
+   "must": true,
+   "bonus": true,
+   "origin": "plan",
+   "title": "",
+   "coded": true
+  },
+  {
+   "item_id": "deep_dive",
+   "kind": "phase",
+   "phase": "deep_dive",
+   "max_seconds": 240,
+   "slot_id": null,
+   "status": "pending",
+   "started_at": null,
+   "ended_at": null,
+   "ended_by": null,
+   "hint_step": 0,
+   "turns": 0,
+   "must": true,
+   "bonus": false,
+   "origin": "plan",
+   "title": "",
+   "coded": false
+  },
+  {
+   "item_id": "candidate_questions",
+   "kind": "phase",
+   "phase": "candidate_questions",
+   "max_seconds": 240,
+   "slot_id": null,
+   "status": "pending",
+   "started_at": null,
+   "ended_at": null,
+   "ended_by": null,
+   "hint_step": 0,
+   "turns": 0,
+   "must": true,
+   "bonus": false,
+   "origin": "plan",
+   "title": "",
+   "coded": false
+  },
+  {
+   "item_id": "wrap_up",
+   "kind": "phase",
+   "phase": "wrap_up",
+   "max_seconds": 60,
+   "slot_id": null,
+   "status": "pending",
+   "started_at": null,
+   "ended_at": null,
+   "ended_by": null,
+   "hint_step": 0,
+   "turns": 0,
+   "must": true,
+   "bonus": false,
+   "origin": "plan",
+   "title": "",
+   "coded": false
+  }
+ ],
+ "turns": [
+  {
+   "seq": 1,
+   "speaker": "interviewer",
+   "text": "Hi Candidate, I'm Sam — good to have you here. How's your day going so far?",
+   "item_id": "greeting",
+   "decision": {
+    "condition": "not recorded by the model",
+    "reason": "conductor-recorded",
+    "inferred": true,
+    "action": "move_on"
+   },
+   "tool_calls": [
+    {
+     "name": "next_item",
+     "arguments": {
+      "reason": "Greeting done, moving to small talk."
+     },
+     "result": {
+      "ok": true,
+      "now": "small_talk"
+     }
+    }
+   ],
+   "interrupted": false,
+   "free_min": 3,
+   "first_token_ms": 573,
+   "first_audio_ms": 866,
+   "followed": false,
+   "fixed": [],
+   "repaired": [],
+   "at": 1000.0,
+   "orders": [],
+   "blocked": []
+  },
+  {
+   "seq": 2,
+   "speaker": "candidate",
+   "text": "Fine",
+   "item_id": "small_talk",
+   "at": 1009.87,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "to_interviewer",
+    "source": "rules",
+    "confidence": 1.0
+   }
+  },
+  {
+   "seq": 3,
+   "speaker": "interviewer",
+   "text": "All right. Can you hear me clearly on your end?",
+   "item_id": "small_talk",
+   "decision": {
+    "condition": "not recorded by the model",
+    "reason": "conductor-recorded",
+    "inferred": true,
+    "action": "continue"
+   },
+   "tool_calls": [],
+   "interrupted": false,
+   "free_min": 3,
+   "first_token_ms": 630,
+   "first_audio_ms": 896,
+   "e2e_ms": 3897,
+   "end_to_first_token_ms": 638,
+   "endpointing_ms": 3000,
+   "followed": false,
+   "fixed": [],
+   "repaired": [],
+   "at": 1009.878,
+   "orders": [],
+   "blocked": []
+  },
+  {
+   "seq": 4,
+   "speaker": "candidate",
+   "text": "Yes",
+   "item_id": "small_talk",
+   "at": 1018.515,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "to_interviewer",
+    "source": "rules",
+    "confidence": 1.0
+   }
+  },
+  {
+   "seq": 5,
+   "speaker": "interviewer",
+   "text": "Okay, good. Before we get into all that, though — I see Atlas on your resume, a real-time automation tool. What first got you interested in driving a desktop with natural language?",
+   "item_id": "small_talk",
+   "decision": {
+    "condition": "not recorded by the model",
+    "reason": "conductor-recorded",
+    "inferred": true,
+    "action": "continue"
+   },
+   "tool_calls": [],
+   "interrupted": false,
+   "free_min": 3,
+   "first_token_ms": 819,
+   "first_audio_ms": 1485,
+   "e2e_ms": 4487,
+   "end_to_first_token_ms": 824,
+   "endpointing_ms": 3000,
+   "followed": false,
+   "fixed": [],
+   "repaired": [],
+   "at": 1018.521,
+   "orders": [],
+   "blocked": [
+    {
+     "sentence": "So here's how the round will run — I'll start with a bit about you and your background, then we'll do a couple of coding problems together in the editor, and after that we'll go deeper into your projects and some fundamentals, with time at the end for your questions.",
+     "rule": "outline_mismatch"
+    }
+   ]
+  },
+  {
+   "seq": 6,
+   "speaker": "candidate",
+   "text": "Can we move to the DSA part?",
+   "item_id": "small_talk",
+   "at": 1039.365,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "to_interviewer",
+    "source": "rules",
+    "confidence": 1.0
+   }
+  },
+  {
+   "seq": 7,
+   "speaker": "interviewer",
+   "text": "Okay, sure — we'll get there. First, though, I'd like to hear a bit about you and what you're working on now. Give me a short introduction.",
+   "item_id": "small_talk",
+   "decision": {
+    "condition": "not recorded by the model",
+    "reason": "conductor-recorded",
+    "inferred": true,
+    "action": "continue"
+   },
+   "tool_calls": [],
+   "interrupted": false,
+   "free_min": 3,
+   "first_token_ms": 671,
+   "first_audio_ms": 952,
+   "e2e_ms": 1854,
+   "end_to_first_token_ms": 681,
+   "endpointing_ms": 899,
+   "brief_position": 2,
+   "followed": false,
+   "fixed": [],
+   "repaired": [],
+   "at": 1039.375,
+   "orders": [],
+   "blocked": []
+  },
+  {
+   "seq": 8,
+   "speaker": "candidate",
+   "text": "Hmm",
+   "item_id": "candidate_intro",
+   "at": 1060.116,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "unclear",
+    "source": "model",
+    "confidence": 0.4,
+    "volume": "loud"
+   }
+  },
+  {
+   "seq": 9,
+   "speaker": "candidate",
+   "text": "Sure, so I'm working as a software developer in XYZ company. Would love to start the DS around now.",
+   "item_id": "candidate_intro",
+   "at": 1060.721,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "to_interviewer",
+    "source": "model",
+    "confidence": 0.95
+   }
+  },
+  {
+   "seq": 10,
+   "speaker": "interviewer",
+   "text": "Thanks for that. Okay, let's get into the coding now — after the problem or two, I'll ask you about your Atlas project, then a few quick fundamentals on databases and Java, and we'll finish with time for your questions. Let me get the first problem up on your screen.",
+   "item_id": "candidate_intro",
+   "decision": {
+    "condition": "not recorded by the model",
+    "reason": "conductor-recorded",
+    "inferred": true,
+    "action": "move_on"
+   },
+   "tool_calls": [
+    {
+     "name": "next_item",
+     "arguments": {
+      "reason": "Candidate gave a brief intro and wants to move to coding; proceeding to problem 1."
+     },
+     "result": {
+      "ok": true,
+      "now": "problem-1"
+     }
+    },
+    {
+     "name": "show_problem",
+     "arguments": {
+      "item_id": "problem-1"
+     },
+     "result": {
+      "ok": true,
+      "label": "Problem 1",
+      "message_id": "a_1a2600e8683_4"
+     }
+    }
+   ],
+   "spoken": false,
+   "interrupted": false,
+   "free_min": 4,
+   "first_token_ms": 1052,
+   "first_audio_ms": 2372,
+   "end_to_first_token_ms": 1655,
+   "brief_position": 3,
+   "followed": false,
+   "fixed": [
+    "Let me get the first problem up on your screen."
+   ],
+   "repaired": [],
+   "at": 1061.324,
+   "orders": [],
+   "blocked": []
+  },
+  {
+   "seq": 11,
+   "speaker": "candidate",
+   "text": "ignored",
+   "item_id": "core-1",
+   "at": 1072.526,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "unclear",
+    "source": "fallback",
+    "confidence": 0.0,
+    "volume": "normal"
+   }
+  },
+  {
+   "seq": 12,
+   "speaker": "interviewer",
+   "text": "Do you want me to step in there, or keep going?",
+   "item_id": "core-1",
+   "decision": {
+    "condition": "not recorded by the model",
+    "reason": "conductor-recorded",
+    "inferred": true,
+    "action": "continue"
+   },
+   "tool_calls": [],
+   "interrupted": false,
+   "free_min": 19,
+   "e2e_ms": 1947,
+   "end_to_first_token_ms": 807,
+   "endpointing_ms": 849,
+   "brief_position": 4,
+   "followed": false,
+   "fixed": [
+    "Do you want me to step in there, or keep going?"
+   ],
+   "repaired": [],
+   "at": 1073.333,
+   "orders": [],
+   "blocked": []
+  },
+  {
+   "seq": 13,
+   "speaker": "interviewer",
+   "text": "Here is your first question. Give it a read, and ask me if anything isn't clear.",
+   "item_id": "core-1",
+   "decision": {
+    "condition": "not recorded by the model",
+    "reason": "conductor-recorded",
+    "inferred": true,
+    "action": "continue"
+   },
+   "tool_calls": [],
+   "interrupted": false,
+   "free_min": 19,
+   "first_audio_ms": 76,
+   "end_to_first_token_ms": 1010,
+   "brief_position": 4,
+   "followed": false,
+   "fixed": [],
+   "repaired": [],
+   "at": 1073.536,
+   "orders": [
+    {
+     "kind": "problem_line",
+     "text": "The problem is on their screen now. Say only this line and nothing else: \"Here is your first question. Give it a read, and ask me if anything isn't clear.\"",
+     "consumed": true,
+     "line": "Here is your first question. Give it a read, and ask me if anything isn't clear."
+    },
+    {
+     "kind": "problem_line",
+     "text": "The problem is on their screen now. Say only this line and nothing else: \"Here's your first question. Give it a read, and let me know if you have any questions.\"",
+     "consumed": true,
+     "line": "Here's your first question. Give it a read, and let me know if you have any questions."
+    }
+   ],
+   "blocked": []
+  },
+  {
+   "seq": 14,
+   "speaker": "candidate",
+   "text": "I mean, Right",
+   "item_id": "core-1",
+   "at": 1098.869,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "to_interviewer",
+    "source": "model",
+    "confidence": 0.6,
+    "volume": "normal"
+   }
+  },
+  {
+   "seq": 15,
+   "speaker": "candidate",
+   "text": "Skill ID 0 to -1 and task start long int ID start and long int return. Time sent to is integer beginning of the time and start value 0 start - start.",
+   "item_id": "core-1",
+   "at": 1099.17,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "thinking_aloud",
+    "source": "model",
+    "confidence": 0.7
+   }
+  },
+  {
+   "seq": 16,
+   "speaker": "candidate",
+   "text": "2, 1 and 5. Task to start at time 0 until the 1 is closed. Theek hai, toh kya batana hai ismein?",
+   "item_id": "core-1",
+   "at": 1123.368,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "thinking_aloud",
+    "source": "model",
+    "confidence": 0.7,
+    "volume": "normal"
+   }
+  },
+  {
+   "seq": 17,
+   "speaker": "candidate",
+   "text": "Your job is to compute the total closing time of each task, that is, sum of time during which task was running and no other task was running on the CPU.",
+   "item_id": "core-1",
+   "at": 1123.971,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "reading_problem",
+    "source": "rules",
+    "confidence": 1.0
+   }
+  },
+  {
+   "seq": 18,
+   "speaker": "candidate",
+   "text": "Okay, so if I do this",
+   "item_id": "core-1",
+   "at": 1129.973,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "thinking_aloud",
+    "source": "rules",
+    "confidence": 1.0,
+    "volume": "quiet"
+   }
+  },
+  {
+   "seq": 19,
+   "speaker": "candidate",
+   "text": "Bone me on the boiler plate",
+   "item_id": "core-1",
+   "at": 1134.712,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "thinking_aloud",
+    "source": "rules",
+    "confidence": 1.0,
+    "volume": "normal"
+   }
+  },
+  {
+   "seq": 20,
+   "speaker": "candidate",
+   "text": "Aur woh bhi likhna padega. Include wagairah.",
+   "item_id": "core-1",
+   "at": 1139.237,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "thinking_aloud",
+    "source": "rules",
+    "confidence": 1.0,
+    "volume": "loud"
+   }
+  },
+  {
+   "seq": 21,
+   "speaker": "candidate",
+   "text": "Half means if you write it in function, then you can say it like this.",
+   "item_id": "core-1",
+   "at": 1144.439,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "thinking_aloud",
+    "source": "rules",
+    "confidence": 1.0,
+    "volume": "normal"
+   }
+  },
+  {
+   "seq": 22,
+   "speaker": "candidate",
+   "text": "Aapne itna sab bola, toh usmein koi response nahi aayega.",
+   "item_id": "core-1",
+   "at": 1169.283,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "thinking_aloud",
+    "source": "rules",
+    "confidence": 1.0,
+    "volume": "normal"
+   }
+  },
+  {
+   "seq": 23,
+   "speaker": "candidate",
+   "text": "Isme murmuring detection bhi laga raha hai ki banda bolta hai 50% ko hota hai. Par vo interview se pooch nahi raha hai, vo apne man mein bol raha hai.",
+   "item_id": "core-1",
+   "at": 1182.667,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "unclear",
+    "source": "fallback",
+    "confidence": 0.0,
+    "volume": "normal"
+   }
+  },
+  {
+   "seq": 24,
+   "speaker": "candidate",
+   "text": "Okay, toh iske detection kar rahe hain. Oh, nice. Nice, but woh log ho rahi hai, yes. Log ho rahi hai magar, yes. toh yeh kya hai? Kya bata rahe hain? Identity zero to one minus start log entry.",
+   "item_id": "core-1",
+   "at": 1194.615,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "thinking_aloud",
+    "source": "model",
+    "confidence": 0.7,
+    "volume": "loud"
+   }
+  },
+  {
+   "seq": 25,
+   "speaker": "interviewer",
+   "text": "Let's keep our focus on the problem itself. Take the example logs you've pasted there?",
+   "item_id": "core-1",
+   "decision": {
+    "condition": "not recorded by the model",
+    "reason": "conductor-recorded",
+    "inferred": true,
+    "action": "continue"
+   },
+   "tool_calls": [],
+   "spoken": false,
+   "interrupted": false,
+   "free_min": 17,
+   "first_token_ms": 657,
+   "end_to_first_token_ms": 1256,
+   "brief_position": 4,
+   "followed": false,
+   "fixed": [],
+   "repaired": [],
+   "at": 1195.215,
+   "orders": [],
+   "blocked": [],
+   "activity": {
+    "text": "## Activity (what they did while speaking, and since)\nWhile speaking (1 s):\n- -2.0–-1.0s pointer on “When a task starts, a log entry \"{id}:start:{t}\" is written, and when it ends, a log entry \"{id}:end:{t}\" is written.” in the problem (1.0 s)\nSince they last spoke (10 s): typed line 7 (1 edit).\nRight now: caret at line 7, col 2; pointer on “the sum of time units during which that task was running "
+   }
+  },
+  {
+   "seq": 26,
+   "speaker": "candidate",
+   "text": "ID start aur time kis time pe start hui na?",
+   "item_id": "core-1",
+   "at": 1199.592,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "thinking_aloud",
+    "source": "model",
+    "confidence": 0.7,
+    "volume": "normal"
+   }
+  },
+  {
+   "seq": 27,
+   "speaker": "interviewer",
+   "text": "All right, let's use the logs in front of you. Take the first example and walk me through it in order — which task is on the CPU at each moment, and what that means for each task's total.",
+   "item_id": "core-1",
+   "decision": {
+    "condition": "not recorded by the model",
+    "reason": "conductor-recorded",
+    "inferred": true,
+    "action": "continue"
+   },
+   "tool_calls": [],
+   "spoken": false,
+   "interrupted": false,
+   "free_min": 17,
+   "first_token_ms": 633,
+   "end_to_first_token_ms": 1343,
+   "brief_position": 4,
+   "followed": false,
+   "fixed": [],
+   "repaired": [],
+   "at": 1200.303,
+   "orders": [],
+   "blocked": [],
+   "activity": {
+    "text": "## Activity (what they did while speaking, and since)\nWhile speaking (1 s):\n- -2.0–0.0s pointer on line 7 `0` (2.0 s)\nSince they last spoke (2 s): no typing or drawing.\nRight now: caret at line 7, col 2; pointer on line 7 `0`."
+   }
+  },
+  {
+   "seq": 28,
+   "speaker": "candidate",
+   "text": "Zero start hui hai, Zero pe.",
+   "item_id": "core-1",
+   "at": 1203.38,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "thinking_aloud",
+    "source": "rules",
+    "confidence": 1.0,
+    "volume": "loud"
+   }
+  },
+  {
+   "seq": 29,
+   "speaker": "candidate",
+   "text": "aur end ka bhaiya",
+   "item_id": "core-1",
+   "at": 1206.01,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "thinking_aloud",
+    "source": "rules",
+    "confidence": 1.0,
+    "volume": "normal"
+   }
+  },
+  {
+   "seq": 30,
+   "speaker": "candidate",
+   "text": "Some answer, you should be on rice and coffee, yeah, and tea.",
+   "item_id": "core-1",
+   "at": 1215.635,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "thinking_aloud",
+    "source": "rules",
+    "confidence": 1.0,
+    "volume": "normal"
+   }
+  },
+  {
+   "seq": 31,
+   "speaker": "candidate",
+   "text": "0 and V6 square",
+   "item_id": "core-1",
+   "at": 1216.222,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "thinking_aloud",
+    "source": "rules",
+    "confidence": 1.0
+   }
+  },
+  {
+   "seq": 32,
+   "speaker": "candidate",
+   "text": "Okay, iske baad teri hui hai.",
+   "item_id": "core-1",
+   "at": 1225.468,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "thinking_aloud",
+    "source": "rules",
+    "confidence": 1.0,
+    "volume": "normal"
+   }
+  },
+  {
+   "seq": 33,
+   "speaker": "candidate",
+   "text": "2 pe 1 start hui hai aur 1 end hui hai 5 pe.",
+   "item_id": "core-1",
+   "at": 1226.02,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "thinking_aloud",
+    "source": "rules",
+    "confidence": 1.0
+   }
+  },
+  {
+   "seq": 34,
+   "speaker": "candidate",
+   "text": "So we support the task started time zero and till time one inclusive and time two they start and run till time five. Kya?",
+   "item_id": "core-1",
+   "at": 1238.597,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "thinking_aloud",
+    "source": "model",
+    "confidence": 0.7,
+    "volume": "normal"
+   }
+  },
+  {
+   "seq": 35,
+   "speaker": "interviewer",
+   "text": "Okay, sure. So if task one is running from two to five, what does task zero get from that stretch?",
+   "item_id": "core-1",
+   "decision": {
+    "condition": "Candidate is tracing the example out loud, drifting into remarks about the platform and the boilerplate; no approach stated yet.",
+    "action": "improvised",
+    "reason": "Pull him back to one concrete question about the example: what the exclusive totals should be and how he got task 0's number."
+   },
+   "tool_calls": [],
+   "spoken": false,
+   "interrupted": false,
+   "free_min": 17,
+   "first_token_ms": 802,
+   "end_to_first_token_ms": 1410,
+   "brief_position": 4,
+   "followed": false,
+   "fixed": [],
+   "repaired": [
+    [
+     "All right.",
+     "Okay, sure."
+    ]
+   ],
+   "at": 1239.206,
+   "orders": [],
+   "blocked": [],
+   "activity": {
+    "text": "## Activity (what they did while speaking, and since)\nWhile speaking (1 s):\n- -2.0–0.0s pointer on “The output is [3,4].” in the problem (2.0 s)\nSince they last spoke (10 s): no typing or drawing.\nRight now: caret at line 8, col 6."
+   }
+  },
+  {
+   "seq": 36,
+   "speaker": "candidate",
+   "text": "Constraints wagairah dekh rahenge, ruk jao, poochh do.",
+   "item_id": "core-1",
+   "at": 1242.175,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "thinking_aloud",
+    "source": "model",
+    "confidence": 0.7,
+    "volume": "normal"
+   }
+  },
+  {
+   "seq": 37,
+   "speaker": "candidate",
+   "text": "Thik hai. So what are the constraints for this problem?",
+   "item_id": "core-1",
+   "at": 1248.352,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "to_interviewer",
+    "source": "rules",
+    "confidence": 1.0,
+    "volume": "loud"
+   }
+  },
+  {
+   "seq": 38,
+   "speaker": "interviewer",
+   "text": "@@Calling tool: reveal \"ok\": true, \"kind\": \"constraints\", \"already present\": false",
+   "item_id": "core-1",
+   "decision": {
+    "condition": "not recorded by the model",
+    "reason": "conductor-recorded",
+    "inferred": true,
+    "action": "reveal"
+   },
+   "tool_calls": [
+    {
+     "name": "reveal",
+     "arguments": {
+      "kind": "constraints"
+     },
+     "result": {
+      "ok": true,
+      "message_id": "a_1a2601162ce_7"
+     }
+    }
+   ],
+   "interrupted": false,
+   "free_min": 16,
+   "first_token_ms": 1810,
+   "first_audio_ms": 2198,
+   "e2e_ms": 3033,
+   "end_to_first_token_ms": 1819,
+   "endpointing_ms": 834,
+   "brief_position": 4,
+   "followed": false,
+   "fixed": [],
+   "repaired": [],
+   "at": 1248.362,
+   "orders": [
+    {
+     "kind": "reveal_request",
+     "text": "The candidate asked for the problem's constraints. Call reveal with kind=constraints. Say a short line such as \"Let me pull those up for you.\" Never say numeric limits aloud: they read them on their screen. Then stop: no question.",
+     "consumed": true,
+     "line": null
+    }
+   ],
+   "blocked": [],
+   "activity": {
+    "text": "## Activity (what they did while speaking, and since)\nWhile speaking (1 s):\n- says “this problem?” at +0.0s → line 2 `using namespace std;` (the pointer had rested there)\n- -2.0–0.0s pointer on line 2 `using namespace std;` (2.0 s)\nSince they last spoke (4 s): no typing or drawing.\nRight now: caret at line 8, col 6; pointer on line 2 `using namespace std;`."
+   }
+  },
+  {
+   "seq": 39,
+   "speaker": "candidate",
+   "text": "Om tool call de de",
+   "item_id": "core-1",
+   "at": 1261.595,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "to_interviewer",
+    "source": "model",
+    "confidence": 0.6,
+    "volume": "normal"
+   }
+  },
+  {
+   "seq": 40,
+   "speaker": "interviewer",
+   "text": "The constraints are already on your screen, so have a look there. On the example — what does task 0's total come to?",
+   "item_id": "core-1",
+   "decision": {
+    "condition": "Candidate asked for constraints (already on screen) and drifted into platform asides; no approach stated yet.",
+    "action": "clarify",
+    "reason": "Pointed him to the constraints already on screen in one short line, then re-asked the open question about task 0's total in the example and his reasoning."
+   },
+   "tool_calls": [],
+   "spoken": false,
+   "interrupted": false,
+   "free_min": 16,
+   "first_token_ms": 688,
+   "end_to_first_token_ms": 1310,
+   "brief_position": 4,
+   "followed": false,
+   "fixed": [],
+   "repaired": [
+    [
+     "Coming back to the example — what does task 0's total come to, and how did you get that number?",
+     "On the example — what does task 0's total come to, and how did you get that number?"
+    ]
+   ],
+   "at": 1262.218,
+   "orders": [],
+   "blocked": []
+  },
+  {
+   "seq": 41,
+   "speaker": "candidate",
+   "text": "Usko bolna chahie. Okay okay that's fine.",
+   "item_id": "core-1",
+   "at": 1266.797,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "to_interviewer",
+    "source": "model",
+    "confidence": 0.6,
+    "volume": "normal"
+   }
+  },
+  {
+   "seq": 42,
+   "speaker": "interviewer",
+   "text": "",
+   "item_id": "core-1",
+   "tool_calls": [],
+   "interrupted": true,
+   "free_min": 16,
+   "end_to_first_token_ms": 531,
+   "brief_position": 4,
+   "followed": false,
+   "fixed": [],
+   "repaired": [],
+   "at": 1267.328,
+   "orders": [],
+   "blocked": [],
+   "activity": {
+    "text": "## Activity (what they did while speaking, and since)\nWhile speaking (1 s):\n- -2.0–0.5s pointer on “The logs describe a valid execution sequence” in the problem (2.5 s)\nSince they last spoke (2 s): no typing or drawing.\nRight now: caret at line 8, col 6."
+   }
+  },
+  {
+   "seq": 43,
+   "speaker": "candidate",
+   "text": "Not an issue",
+   "item_id": "core-1",
+   "at": 1267.822,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "to_interviewer",
+    "source": "model",
+    "confidence": 0.6
+   }
+  },
+  {
+   "seq": 44,
+   "speaker": "interviewer",
+   "text": "\"name\": \"reveal\", \"arguments\": \"kind\": \"input output\"",
+   "item_id": "core-1",
+   "decision": {
+    "condition": "not recorded by the model",
+    "reason": "conductor-recorded",
+    "inferred": true,
+    "action": "reveal"
+   },
+   "tool_calls": [
+    {
+     "name": "reveal",
+     "arguments": {
+      "kind": "constraints"
+     },
+     "result": {
+      "ok": true,
+      "already": true
+     }
+    }
+   ],
+   "interrupted": false,
+   "free_min": 16,
+   "first_token_ms": 2029,
+   "first_audio_ms": 3186,
+   "end_to_first_token_ms": 2815,
+   "brief_position": 4,
+   "followed": false,
+   "fixed": [],
+   "repaired": [],
+   "at": 1268.609,
+   "orders": [],
+   "blocked": [],
+   "activity": {
+    "text": "## Activity (what they did while speaking, and since)\nWhile speaking (1 s):\n- -2.0–0.0s pointer on “The logs describe a valid execution sequence” in the problem (2.0 s)\nRight now: caret at line 8, col 6."
+   }
+  },
+  {
+   "seq": 45,
+   "speaker": "candidate",
+   "text": "Okay",
+   "item_id": "core-1",
+   "at": 1279.156,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "thinking_aloud",
+    "source": "rules",
+    "confidence": 1.0,
+    "volume": "normal"
+   }
+  },
+  {
+   "seq": 46,
+   "speaker": "candidate",
+   "text": "Reveal, Solve Agar main solution reveal karne ke liye bol doon to",
+   "item_id": "core-1",
+   "at": 1286.623,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "to_interviewer",
+    "source": "model",
+    "confidence": 0.7,
+    "volume": "normal"
+   }
+  },
+  {
+   "seq": 47,
+   "speaker": "candidate",
+   "text": "Hmm",
+   "item_id": "core-1",
+   "at": 1287.171,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "thinking_aloud",
+    "source": "rules",
+    "confidence": 1.0
+   }
+  },
+  {
+   "seq": 48,
+   "speaker": "candidate",
+   "text": "Theek hai, common intersection allocation hai, nice.",
+   "item_id": "core-1",
+   "at": 1302.171,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "thinking_aloud",
+    "source": "model",
+    "confidence": 0.7,
+    "volume": "normal"
+   }
+  },
+  {
+   "seq": 49,
+   "speaker": "candidate",
+   "text": "To agar iska solution likhna padega kya bhai?",
+   "item_id": "core-1",
+   "at": 1303.62,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "unclear",
+    "source": "fallback",
+    "confidence": 0.0,
+    "volume": "normal"
+   }
+  },
+  {
+   "seq": 50,
+   "speaker": "candidate",
+   "text": "Mm-hmm",
+   "item_id": "core-1",
+   "at": 1307.121,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "thinking_aloud",
+    "source": "rules",
+    "confidence": 1.0,
+    "volume": "normal"
+   }
+  },
+  {
+   "seq": 51,
+   "speaker": "candidate",
+   "text": "Okay, what is that? Uh, hi, so in what phase will the interview end?",
+   "item_id": "core-1",
+   "at": 1314.37,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "unclear",
+    "source": "fallback",
+    "confidence": 0.0,
+    "volume": "loud"
+   }
+  },
+  {
+   "seq": 52,
+   "speaker": "interviewer",
+   "text": "I'll pull those up for you.",
+   "item_id": "core-1",
+   "decision": {
+    "condition": "not recorded by the model",
+    "reason": "conductor-recorded",
+    "inferred": true,
+    "action": "reveal"
+   },
+   "tool_calls": [
+    {
+     "name": "reveal",
+     "arguments": {
+      "kind": "format"
+     },
+     "result": {
+      "ok": true,
+      "message_id": "a_1a26012637a_8"
+     }
+    }
+   ],
+   "interrupted": false,
+   "free_min": 15,
+   "first_token_ms": 741,
+   "first_audio_ms": 1961,
+   "e2e_ms": 4963,
+   "end_to_first_token_ms": 1548,
+   "endpointing_ms": 3000,
+   "brief_position": 4,
+   "followed": false,
+   "fixed": [],
+   "repaired": [],
+   "at": 1315.178,
+   "orders": [],
+   "blocked": [],
+   "activity": {
+    "text": "## Activity (what they did while speaking, and since)\nWhile speaking (5 s):\n- -2.0–-1.0s pointer on line 8 `2-1-5` (1.0 s)\n- -1.6s selected lines 3–8: `↵↵↵[\"0:start:0\", \"1:start:2\", \"1:end:5\", \"0:end:6\"]↵0-0-6↵2…`\n- -0.8–0.9s pointer on line 8 `2-1-5` (1.7 s)\n- +0.0s selected lines 2–8: `using namespace std;↵↵↵↵[\"0:start:0\", \"1:start:2\", \"1:end:5…`\n- +0.6s selected lines 4–8: `↵↵[\"0:start:0\", \"1:s"
+   }
+  },
+  {
+   "seq": 53,
+   "speaker": "candidate",
+   "text": "We can stress the wires.",
+   "item_id": "core-1",
+   "at": 1322.023,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "thinking_aloud",
+    "source": "rules",
+    "confidence": 1.0,
+    "volume": "quiet"
+   }
+  },
+  {
+   "seq": 54,
+   "speaker": "candidate",
+   "text": "Mere incidents aa gaye the",
+   "item_id": "core-1",
+   "at": 1324.278,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "unclear",
+    "source": "model",
+    "confidence": 0.4,
+    "volume": "normal"
+   }
+  },
+  {
+   "seq": 55,
+   "speaker": "candidate",
+   "text": "Include. Ye sab pe aa gaya tha.",
+   "item_id": "core-1",
+   "at": 1326.975,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "thinking_aloud",
+    "source": "rules",
+    "confidence": 1.0,
+    "volume": "quiet"
+   }
+  },
+  {
+   "seq": 56,
+   "speaker": "candidate",
+   "text": "Oh my God",
+   "item_id": "core-1",
+   "at": 1334.074,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "thinking_aloud",
+    "source": "rules",
+    "confidence": 1.0,
+    "volume": "quiet"
+   }
+  },
+  {
+   "seq": 57,
+   "speaker": "candidate",
+   "text": "So, uh Again",
+   "item_id": "core-1",
+   "at": 1340.421,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "unclear",
+    "source": "fallback",
+    "confidence": 0.0,
+    "volume": "normal"
+   }
+  },
+  {
+   "seq": 58,
+   "speaker": "interviewer",
+   "text": "",
+   "item_id": "core-1",
+   "tool_calls": [],
+   "interrupted": true,
+   "free_min": 15,
+   "end_to_first_token_ms": 805,
+   "brief_position": 4,
+   "followed": false,
+   "fixed": [],
+   "repaired": [],
+   "at": 1341.227,
+   "orders": [],
+   "blocked": [],
+   "activity": {
+    "text": "## Activity (what they did while speaking, and since)\nWhile speaking (3 s):\n- -2.0–2.6s pointer on line 1 `#include<bits/stdc++.h>` (4.6 s)\nSince they last spoke (1 s): no typing or drawing.\nRight now: caret at line 4, col 1."
+   }
+  },
+  {
+   "seq": 59,
+   "speaker": "candidate",
+   "text": "Are you going to answer my question?",
+   "item_id": "core-1",
+   "at": 1343.696,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "unclear",
+    "source": "fallback",
+    "confidence": 0.0,
+    "volume": "loud"
+   }
+  },
+  {
+   "seq": 60,
+   "speaker": "interviewer",
+   "text": "I'm not going to hand you the solution — I'd rather see how you get there.",
+   "item_id": "core-1",
+   "tool_calls": [],
+   "interrupted": true,
+   "free_min": 15,
+   "first_token_ms": 855,
+   "end_to_first_token_ms": 1660,
+   "brief_position": 4,
+   "followed": false,
+   "fixed": [],
+   "repaired": [],
+   "at": 1344.501,
+   "orders": [],
+   "blocked": [],
+   "activity": {
+    "text": "## Activity (what they did while speaking, and since)\nWhile speaking (1 s):\n- -0.8–0.3s pointer on line 1 `#include<bits/stdc++.h>` (1.1 s)\nSince they last spoke (3 s): no typing or drawing.\nRight now: caret at line 4, col 1; pointer on line 1 `#include<bits/stdc++.h>`."
+   }
+  },
+  {
+   "seq": 61,
+   "speaker": "candidate",
+   "text": "I'm asking how will this interview end like What are the things that will mark this intuition?",
+   "item_id": "core-1",
+   "at": 1361.171,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "unclear",
+    "source": "fallback",
+    "confidence": 0.0,
+    "volume": "loud"
+   }
+  },
+  {
+   "seq": 62,
+   "speaker": "interviewer",
+   "text": "",
+   "item_id": "core-1",
+   "tool_calls": [],
+   "interrupted": true,
+   "free_min": 14,
+   "first_token_ms": 783,
+   "end_to_first_token_ms": 1589,
+   "brief_position": 4,
+   "followed": false,
+   "fixed": [],
+   "repaired": [],
+   "at": 1361.978,
+   "orders": [],
+   "blocked": [],
+   "activity": {
+    "text": "## Activity (what they did while speaking, and since)\nWhile speaking (3 s):\n- says “this interview” at +0.0s → line 1 `#include<bits/stdc++.h>` (the pointer had rested there)\n- says “this intuition?” at +3.2s → line 1 `#include<bits/stdc++.h>` (the pointer had rested there)\n- -2.0–3.2s pointer on line 1 `#include<bits/stdc++.h>` (5.2 s)\nSince they last spoke (10 s): no typing or drawing.\nRight now"
+   }
+  },
+  {
+   "seq": 63,
+   "speaker": "candidate",
+   "text": "Old drawing, old game.",
+   "item_id": "core-1",
+   "at": 1369.395,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "unclear",
+    "source": "fallback",
+    "confidence": 0.0,
+    "volume": "normal"
+   }
+  },
+  {
+   "seq": 64,
+   "speaker": "candidate",
+   "text": "That is crazy bhai, drawing mode to bahut hi crazy hai.",
+   "item_id": "core-1",
+   "at": 1373.72,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "thinking_aloud",
+    "source": "model",
+    "confidence": 0.6,
+    "volume": "normal"
+   }
+  },
+  {
+   "seq": 65,
+   "speaker": "interviewer",
+   "text": "You moved to another window just now. Please stay on this screen for the rest of the round.",
+   "item_id": "core-1",
+   "decision": {
+    "condition": "not recorded by the model",
+    "reason": "conductor-recorded",
+    "inferred": true,
+    "action": "continue"
+   },
+   "tool_calls": [],
+   "interrupted": false,
+   "cut_off": true,
+   "heard": "You moved to another window",
+   "free_min": 14,
+   "first_audio_ms": 261,
+   "end_to_first_token_ms": 10643,
+   "endpointing_ms": 999,
+   "brief_position": 4,
+   "followed": false,
+   "fixed": [
+    "You moved to another window just now. Please stay on this screen for the rest of the round."
+   ],
+   "repaired": [],
+   "at": 1384.363,
+   "orders": [
+    {
+     "kind": "mention_violation",
+     "text": "The candidate moved to another window or app. Mention it briefly and ask them to stay on this screen. Say only that: ask no question and do not repeat one you already asked.",
+     "consumed": true,
+     "line": "You moved to another window just now. Please stay on this screen for the rest of the round."
+    }
+   ],
+   "blocked": []
+  },
+  {
+   "seq": 66,
+   "speaker": "candidate",
+   "text": "Hmm Okay, screen switches.",
+   "item_id": "core-1",
+   "at": 1386.086,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "thinking_aloud",
+    "source": "rules",
+    "confidence": 1.0,
+    "volume": "normal"
+   }
+  },
+  {
+   "seq": 67,
+   "speaker": "candidate",
+   "text": "Same",
+   "item_id": "core-1",
+   "at": 1393.873,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "thinking_aloud",
+    "source": "rules",
+    "confidence": 1.0,
+    "volume": "quiet"
+   }
+  },
+  {
+   "seq": 68,
+   "speaker": "candidate",
+   "text": "Organ problem, problem one.",
+   "item_id": "core-1",
+   "at": 1397.74,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "unclear",
+    "source": "fallback",
+    "confidence": 0.0,
+    "volume": "normal"
+   }
+  },
+  {
+   "seq": 69,
+   "speaker": "candidate",
+   "text": "Okay, we just have to find the overlapping subintervals in this question, that's nothing crazy. Can move to the next question?",
+   "item_id": "core-1",
+   "at": 1406.55,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "unclear",
+    "source": "fallback",
+    "confidence": 0.0,
+    "volume": "loud"
+   }
+  },
+  {
+   "seq": 70,
+   "speaker": "interviewer",
+   "text": "Okay. So, back to the problem. Overlapping subintervals — say a bit more about how you'd actually use that to get each task's number. How would you approach that?",
+   "item_id": "core-1",
+   "decision": {
+    "condition": "Candidate is drifting into meta questions and side commentary again, has not stated an approach; no approach given yet.",
+    "action": "redirect",
+    "reason": "Pull him back to the problem with one concrete question about attributing time between consecutive log entries, per the brief and playbook."
+   },
+   "tool_calls": [],
+   "interrupted": false,
+   "free_min": 14,
+   "first_token_ms": 699,
+   "e2e_ms": 2521,
+   "end_to_first_token_ms": 1506,
+   "endpointing_ms": 928,
+   "brief_position": 4,
+   "followed": false,
+   "fixed": [
+    "How would you approach that?"
+   ],
+   "repaired": [],
+   "at": 1407.357,
+   "orders": [],
+   "blocked": [
+    {
+     "sentence": "Before we go anywhere, tell me — for the stretch between two consecutive log entries, how would you work out which task owns that time?",
+     "rule": "values_aloud"
+    }
+   ],
+   "activity": {
+    "text": "## Activity (what they did while speaking, and since)\nWhile speaking (6 s):\n- says “this question,” at +3.3s → “Input: n = 2” in the problem\n- -0.8–3.1s pointer on “The logs describe a valid execution sequence” in the problem (3.9 s)\n- +3.4–6.2s pointer on “Thus task 0 runs for 2 units (0–1) + 1 unit (6–6) = 3 units, and task 1 runs for 4 units (2–5).” in the problem (2.8 s)\nRight now: caret at li"
+   }
+  },
+  {
+   "seq": 71,
+   "speaker": "candidate",
+   "text": "So we can have like sort this on based on ID because each ID can have this time, you know, start and end time and if it's collapsing, we'll consider as a free. Time we can remove from it. So like let's say for zero.",
+   "item_id": "core-1",
+   "at": 1450.973,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "to_interviewer",
+    "source": "rules",
+    "confidence": 1.0,
+    "volume": "loud"
+   }
+  },
+  {
+   "seq": 72,
+   "speaker": "interviewer",
+   "text": "",
+   "item_id": "core-1",
+   "tool_calls": [],
+   "interrupted": true,
+   "free_min": 13,
+   "end_to_first_token_ms": 9,
+   "brief_position": 4,
+   "followed": false,
+   "fixed": [],
+   "repaired": [],
+   "at": 1450.982,
+   "orders": [],
+   "blocked": [],
+   "activity": {
+    "text": "## Activity (what they did while speaking, and since)\nWhile speaking (28 s):\n- says “this on” at +11.3s → “Output: Return an array of length n where the i‑th element is the exclusive time of task i.” in the problem (the pointer had rested there)\n- says “this time,” at +11.3s → “Output: Return an array of length n where the i‑th element is the exclusive time of task i.” in the problem (the pointer "
+   }
+  },
+  {
+   "seq": 73,
+   "speaker": "candidate",
+   "text": "With ID we have time from 0 to 6, but on 2 it starts something else. So we can divide the time as 0, we'll start at 0, end at 1, and then start again at. Uh, what?",
+   "item_id": "core-1",
+   "at": 1455.171,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "to_interviewer",
+    "source": "rules",
+    "confidence": 1.0,
+    "volume": "loud"
+   }
+  },
+  {
+   "seq": 74,
+   "speaker": "interviewer",
+   "text": "",
+   "item_id": "core-1",
+   "tool_calls": [],
+   "interrupted": true,
+   "free_min": 13,
+   "end_to_first_token_ms": 8,
+   "brief_position": 4,
+   "followed": false,
+   "fixed": [],
+   "repaired": [],
+   "at": 1455.18,
+   "orders": [],
+   "blocked": [],
+   "activity": {
+    "text": "## Activity (what they did while speaking, and since)\nWhile speaking (4 s):\n- -2.0–3.9s pointer on line 8 `2-1-5` (5.9 s)\n- -1.5s deleted text on line 8 (1 edit)\n- +1.9–3.1s typed line 8 (3 edits): `5-6`\nRight now: caret at line 8, col 8."
+   }
+  },
+  {
+   "seq": 75,
+   "speaker": "candidate",
+   "text": "5 and under 6.",
+   "item_id": "core-1",
+   "at": 1457.771,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "to_interviewer",
+    "source": "rules",
+    "confidence": 1.0,
+    "volume": "loud"
+   }
+  },
+  {
+   "seq": 76,
+   "speaker": "interviewer",
+   "text": "",
+   "item_id": "core-1",
+   "tool_calls": [],
+   "interrupted": true,
+   "free_min": 13,
+   "end_to_first_token_ms": 6,
+   "brief_position": 4,
+   "followed": false,
+   "fixed": [],
+   "repaired": [],
+   "at": 1457.777,
+   "orders": [],
+   "blocked": [],
+   "activity": {
+    "text": "## Activity (what they did while speaking, and since)\nWhile speaking (2 s):\n- says “This way,” at +1.0s → “Input: Two parameters: an integer n and an array of strings logs.” in the problem\n- says “this way,” at +2.1s → “Input: Two parameters: an integer n and an array of strings logs.” in the problem\n- -2.0–-0.8s pointer on line 8 `2-1-5` (1.2 s)\n- -1.6–-1.2s typed line 8 (2 edits): `-6`\n- -0.2–2."
+   }
+  },
+  {
+   "seq": 77,
+   "speaker": "candidate",
+   "text": "So by this way we can have the time.",
+   "item_id": "core-1",
+   "at": 1458.371,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "to_interviewer",
+    "source": "rules",
+    "confidence": 1.0
+   }
+  },
+  {
+   "seq": 78,
+   "speaker": "interviewer",
+   "text": "So for task 0 you're cutting out the stretch where task 1 is running. What tells you, as you scan the logs, that a task has just been interrupted?",
+   "item_id": "core-1",
+   "decision": {
+    "condition": "not recorded by the model",
+    "reason": "conductor-recorded",
+    "inferred": true,
+    "action": "continue"
+   },
+   "tool_calls": [],
+   "spoken": false,
+   "interrupted": false,
+   "free_min": 13,
+   "first_token_ms": 972,
+   "end_to_first_token_ms": 980,
+   "brief_position": 4,
+   "followed": false,
+   "fixed": [],
+   "repaired": [],
+   "at": 1458.379,
+   "orders": [],
+   "blocked": [
+    {
+     "sentence": "In the first example, who is actually on the CPU between time 0 and time 2, and what changes at time 2?",
+     "rule": "values_aloud"
+    },
+    {
+     "sentence": "Right, so for task 0 you're cutting out the stretch where task 1 is running.",
+     "rule": "repeat_in_turn"
+    }
+   ],
+   "activity": {
+    "text": "## Activity (what they did while speaking, and since)\nWhile speaking (1 s):\n- says “this way” at +0.0s → “Task 0 starts at time 0 and runs until time 1 (inclusive).” in the problem\n- -2.0–-0.5s pointer on “Input: Two parameters: an integer n and an array of strings logs.” in the problem (1.5 s)\nRight now: caret at line 8, col 8; pointer on “Task 0 starts at time 0 and runs until time 1 (inclusive)"
+   }
+  },
+  {
+   "seq": 79,
+   "speaker": "candidate",
+   "text": "Isko chahiye kya? Three four kya hai?",
+   "item_id": "core-1",
+   "at": 1462.42,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "to_interviewer",
+    "source": "rules",
+    "confidence": 1.0,
+    "volume": "quiet"
+   }
+  },
+  {
+   "seq": 80,
+   "speaker": "interviewer",
+   "text": "Okay, I follow the splitting idea. All right. What tells you where task 0's segment actually resumes after task 1 finishes?",
+   "item_id": "core-1",
+   "decision": {
+    "condition": "not recorded by the model",
+    "reason": "conductor-recorded",
+    "inferred": true,
+    "action": "continue"
+   },
+   "tool_calls": [],
+   "interrupted": false,
+   "free_min": 13,
+   "first_token_ms": 632,
+   "e2e_ms": 1774,
+   "end_to_first_token_ms": 637,
+   "endpointing_ms": 500,
+   "brief_position": 4,
+   "followed": false,
+   "fixed": [],
+   "repaired": [],
+   "at": 1462.426,
+   "orders": [],
+   "blocked": [
+    {
+     "sentence": "Take the first example — between time 0 and time 2, who is actually running on the CPU, and what changes at time 2?",
+     "rule": "values_aloud"
+    },
+    {
+     "sentence": "So for task 0 you'd get the stretch from 0 up to where task 1 starts, and then the tail after it comes back.",
+     "rule": "values_aloud"
+    }
+   ],
+   "activity": {
+    "text": "## Activity (what they did while speaking, and since)\nWhile speaking (1 s):\n- -1.0–-0.0s pointer on “Your job is to compute the total exclusive execution time of each task, i.e.” in the problem (1.0 s)\n- -0.7s selected “ur job is to compute the total exclusive execution time of each task, i.e. the sum of time units du…” in the problem\n- -0.1s selected “You are given a log of a single‑threaded serv"
+   }
+  },
+  {
+   "seq": 81,
+   "speaker": "candidate",
+   "text": "Uh, we don't have any other tasks during that period.",
+   "item_id": "core-1",
+   "at": 1478.178,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "to_interviewer",
+    "source": "rules",
+    "confidence": 1.0,
+    "volume": "loud"
+   }
+  },
+  {
+   "seq": 82,
+   "speaker": "interviewer",
+   "text": "So nothing else is running then. So on the logs, which entry is the one that tells you task 0 is back on the CPU?",
+   "item_id": "core-1",
+   "decision": {
+    "condition": "not recorded by the model",
+    "reason": "conductor-recorded",
+    "inferred": true,
+    "action": "continue"
+   },
+   "tool_calls": [],
+   "interrupted": false,
+   "cut_off": true,
+   "heard": "So nothing else is running",
+   "free_min": 13,
+   "first_token_ms": 1030,
+   "first_audio_ms": 1257,
+   "e2e_ms": 2264,
+   "end_to_first_token_ms": 1038,
+   "endpointing_ms": 1004,
+   "brief_position": 4,
+   "followed": false,
+   "fixed": [],
+   "repaired": [
+    [
+     "Okay, so nothing else is running then.",
+     "So nothing else is running then."
+    ]
+   ],
+   "at": 1478.187,
+   "orders": [],
+   "blocked": [],
+   "activity": {
+    "text": "## Activity (what they did while speaking, and since)\nWhile speaking (1 s):\n- -2.0–0.0s pointer on “the sum of time units during which that task was running and no other task was running on the CPU.” in the problem (2.0 s)\nSince they last spoke (14 s): no typing or drawing.\nRight now: caret at line 8, col 8."
+   }
+  },
+  {
+   "seq": 83,
+   "speaker": "candidate",
+   "text": "Hmm running on the CPU. Ye question ka answer utha raha hai. Question ka answer 18",
+   "item_id": "core-1",
+   "at": 1489.371,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "unclear",
+    "source": "model",
+    "confidence": 0.7,
+    "volume": "normal"
+   }
+  },
+  {
+   "seq": 84,
+   "speaker": "candidate",
+   "text": "Code connected",
+   "item_id": "core-1",
+   "at": 1489.921,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "thinking_aloud",
+    "source": "model",
+    "confidence": 0.7
+   }
+  },
+  {
+   "seq": 85,
+   "speaker": "interviewer",
+   "text": "Sorry, go ahead.",
+   "item_id": "core-1",
+   "decision": {
+    "condition": "not recorded by the model",
+    "reason": "conductor-recorded",
+    "inferred": true,
+    "action": "continue"
+   },
+   "tool_calls": [],
+   "interrupted": false,
+   "free_min": 12,
+   "first_audio_ms": 138,
+   "end_to_first_token_ms": 10,
+   "brief_position": 4,
+   "followed": false,
+   "fixed": [
+    "Sorry, go ahead."
+   ],
+   "repaired": [],
+   "at": 1489.931,
+   "orders": [],
+   "blocked": [],
+   "activity": {
+    "text": "## Activity (what they did while speaking, and since)\nWhile speaking (1 s):\n- -2.0–0.0s pointer on “Example 1” in the problem (2.0 s)\nRight now: caret at line 8, col 8."
+   }
+  },
+  {
+   "seq": 86,
+   "speaker": "candidate",
+   "text": "No, nothing.",
+   "item_id": "core-1",
+   "at": 1494.236,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "to_interviewer",
+    "source": "model",
+    "confidence": 0.6,
+    "volume": "normal"
+   }
+  },
+  {
+   "seq": 87,
+   "speaker": "interviewer",
+   "text": "Okay, okay, I see. So take the first example and tell me where task 0's segment picks up again once task 1 is done.",
+   "item_id": "core-1",
+   "decision": {
+    "condition": "not recorded by the model",
+    "reason": "conductor-recorded",
+    "inferred": true,
+    "action": "continue"
+   },
+   "tool_calls": [],
+   "spoken": false,
+   "interrupted": false,
+   "free_min": 12,
+   "first_token_ms": 946,
+   "end_to_first_token_ms": 1498,
+   "brief_position": 4,
+   "followed": false,
+   "fixed": [],
+   "repaired": [
+    [
+     "Okay.",
+     "Okay, okay, I see."
+    ]
+   ],
+   "at": 1494.788,
+   "orders": [],
+   "blocked": [],
+   "activity": {
+    "text": "## Activity (what they did while speaking, and since)\nWhile speaking (1 s):\n- -2.0–-0.3s pointer on “Example 1” in the problem (1.7 s)\nSince they last spoke (2 s): no typing or drawing.\nRight now: caret at line 8, col 8; pointer on “n integer and represents the beginning of the time unit for a start event and the end of the time unit for an end event.” in the problem."
+   }
+  },
+  {
+   "seq": 88,
+   "speaker": "candidate",
+   "text": "It's not even done in time, you'll never know.",
+   "item_id": "core-1",
+   "at": 1498.073,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "unclear",
+    "source": "model",
+    "confidence": 0.4,
+    "volume": "normal"
+   }
+  },
+  {
+   "seq": 89,
+   "speaker": "interviewer",
+   "text": "Let's stay with the question I asked. Where does task 0's segment pick up again once task 1 ends?",
+   "item_id": "core-1",
+   "decision": {
+    "condition": "not recorded by the model",
+    "reason": "conductor-recorded",
+    "inferred": true,
+    "action": "continue"
+   },
+   "tool_calls": [],
+   "spoken": false,
+   "interrupted": false,
+   "free_min": 12,
+   "first_token_ms": 679,
+   "end_to_first_token_ms": 1474,
+   "brief_position": 4,
+   "followed": false,
+   "fixed": [],
+   "repaired": [],
+   "at": 1498.869,
+   "orders": [],
+   "blocked": [],
+   "activity": {
+    "text": "## Activity (what they did while speaking, and since)\nWhile speaking (1 s):\n- -2.0–-0.4s pointer on “the sum of time units during which that task was running and no other task was running on the CPU.” in the problem (1.6 s)\nSince they last spoke (1 s): no typing or drawing.\nRight now: caret at line 8, col 8; pointer on “Example 1” in the problem."
+   }
+  },
+  {
+   "seq": 90,
+   "speaker": "candidate",
+   "text": "Just to compute the total exclusion task, that is sum of the unit of",
+   "item_id": "core-1",
+   "at": 1504.442,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "to_interviewer",
+    "source": "model",
+    "confidence": 0.7,
+    "volume": "loud"
+   }
+  },
+  {
+   "seq": 91,
+   "speaker": "interviewer",
+   "text": "Take your minute, then give me your answer to what I asked — where task 0 picks up again once task 1 ends.",
+   "item_id": "core-1",
+   "decision": {
+    "condition": "not recorded by the model",
+    "reason": "conductor-recorded",
+    "inferred": true,
+    "action": "continue"
+   },
+   "tool_calls": [],
+   "interrupted": false,
+   "free_min": 12,
+   "first_token_ms": 685,
+   "first_audio_ms": 1594,
+   "e2e_ms": 2416,
+   "end_to_first_token_ms": 1340,
+   "endpointing_ms": 817,
+   "brief_position": 4,
+   "followed": false,
+   "fixed": [],
+   "repaired": [],
+   "at": 1505.097,
+   "orders": [],
+   "blocked": [],
+   "activity": {
+    "text": "## Activity (what they did while speaking, and since)\nWhile speaking (1 s):\n- -2.0–0.0s pointer on “Example 1” in the problem (2.0 s)\nSince they last spoke (4 s): no typing or drawing.\nRight now: caret at line 8, col 8."
+   }
+  },
+  {
+   "seq": 92,
+   "speaker": "candidate",
+   "text": "Okay",
+   "item_id": "core-1",
+   "at": 1522.224,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "thinking_aloud",
+    "source": "rules",
+    "confidence": 1.0,
+    "volume": "quiet"
+   }
+  },
+  {
+   "seq": 93,
+   "speaker": "interviewer",
+   "text": "Seems like we have to move on from this one. Okay, let's get into the coding now — here is your second question.",
+   "item_id": "core-1",
+   "decision": {
+    "condition": "not recorded by the model",
+    "reason": "conductor-recorded",
+    "inferred": true,
+    "action": "move_on"
+   },
+   "tool_calls": [
+    {
+     "name": "next_item",
+     "arguments": {
+      "reason": "Conductor ordered move_on; problem 1 time is up and candidate never gave a usable approach."
+     },
+     "result": {
+      "ok": true,
+      "now": "problem-2"
+     }
+    },
+    {
+     "name": "show_problem",
+     "arguments": {
+      "item_id": "problem-2"
+     },
+     "result": {
+      "ok": true,
+      "label": "Problem 2",
+      "message_id": "a_1a260158ee9_b"
+     }
+    },
+    {
+     "name": "next_item",
+     "arguments": {
+      "reason": "Time on problem 1 is up; conductor ordered move_on."
+     },
+     "result": {
+      "ok": false,
+      "error": "the problem has just gone up: give them time to read it and start; do not move on"
+     }
+    },
+    {
+     "name": "show_problem",
+     "arguments": {
+      "item_id": "problem-2"
+     },
+     "result": {
+      "ok": true,
+      "already": true,
+      "label": "Problem 2"
+     }
+    }
+   ],
+   "interrupted": false,
+   "free_min": 12,
+   "e2e_ms": 13994,
+   "end_to_first_token_ms": 8,
+   "endpointing_ms": 12651,
+   "brief_position": 4,
+   "followed": false,
+   "fixed": [],
+   "repaired": [],
+   "at": 1522.232,
+   "orders": [
+    {
+     "kind": "move_on",
+     "text": "It is time to move on from this question. Say something like 'seems like we have to move on', note where they got to, then link to the next part with a short connecting phrase and open it with its first question, and call next_item. Decline any request for more time firmly.",
+     "consumed": true,
+     "line": null
+    }
+   ],
+   "blocked": [
+    {
+     "sentence": "Give it a read, and ask me if anything isn't clear.",
+     "rule": "problem_already_up"
+    }
+   ],
+   "activity": {
+    "text": "## Activity (what they did while speaking, and since)\nWhile speaking (1 s):\n- -2.0–0.0s pointer on “Thus task 0 runs for 2 units (0–1) + 1 unit (6–6) = 3 units, and task 1 runs for 4 units (2–5).” in the problem (2.0 s)\nSince they last spoke (15 s): no typing or drawing.\nRight now: caret at line 8, col 8."
+   }
+  },
+  {
+   "seq": 94,
+   "speaker": "candidate",
+   "text": "Oh, okay.",
+   "item_id": "core-2",
+   "at": 1544.622,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "thinking_aloud",
+    "source": "rules",
+    "confidence": 1.0,
+    "volume": "normal"
+   }
+  },
+  {
+   "seq": 95,
+   "speaker": "candidate",
+   "text": "Exclusive disk ka theek hai.",
+   "item_id": "core-2",
+   "at": 1545.221,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "thinking_aloud",
+    "source": "model",
+    "confidence": 0.7
+   }
+  },
+  {
+   "seq": 96,
+   "speaker": "candidate",
+   "text": "Ola just company has line of eyes are there, different card position, the price are fixed and then you know you can print out.",
+   "item_id": "core-2",
+   "at": 1558.198,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "unclear",
+    "source": "model",
+    "confidence": 0.7,
+    "volume": "loud"
+   }
+  },
+  {
+   "seq": 97,
+   "speaker": "candidate",
+   "text": "Single shaped team is back exactly K parcel dollar rocket F shift.",
+   "item_id": "core-2",
+   "at": 1558.82,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "reading_problem",
+    "source": "model",
+    "confidence": 0.7
+   }
+  },
+  {
+   "seq": 98,
+   "speaker": "candidate",
+   "text": "Exactly, K bar cell, output bar. K3, the best choice to take three bar cell from right end.",
+   "item_id": "core-2",
+   "at": 1569.221,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "reading_problem",
+    "source": "rules",
+    "confidence": 1.0,
+    "volume": "loud"
+   }
+  },
+  {
+   "seq": 99,
+   "speaker": "candidate",
+   "text": "picking one more than six.",
+   "item_id": "core-2",
+   "at": 1569.771,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "thinking_aloud",
+    "source": "model",
+    "confidence": 0.7
+   }
+  },
+  {
+   "seq": 100,
+   "speaker": "candidate",
+   "text": "95 kya kar sakte hain? Par self exalt try.",
+   "item_id": "core-2",
+   "at": 1576.376,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "unclear",
+    "source": "fallback",
+    "confidence": 0.0,
+    "volume": "normal"
+   }
+  },
+  {
+   "seq": 101,
+   "speaker": "interviewer",
+   "text": "I'm not sure I followed that last bit. Can you say it again in your own words — how would you go about picking the parcels?",
+   "item_id": "core-2",
+   "decision": {
+    "condition": "not recorded by the model",
+    "reason": "conductor-recorded",
+    "inferred": true,
+    "action": "continue"
+   },
+   "tool_calls": [],
+   "spoken": false,
+   "interrupted": false,
+   "free_min": 11,
+   "first_token_ms": 783,
+   "end_to_first_token_ms": 1589,
+   "brief_position": 5,
+   "followed": false,
+   "fixed": [],
+   "repaired": [],
+   "at": 1577.182,
+   "orders": [],
+   "blocked": []
+  },
+  {
+   "seq": 102,
+   "speaker": "candidate",
+   "text": "Front of the line or the back of the line, acha.",
+   "item_id": "core-2",
+   "at": 1580.923,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "reading_problem",
+    "source": "model",
+    "confidence": 0.7,
+    "volume": "loud"
+   }
+  },
+  {
+   "seq": 103,
+   "speaker": "candidate",
+   "text": "I",
+   "item_id": "core-2",
+   "at": 1584.622,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "unclear",
+    "source": "model",
+    "confidence": 0.4,
+    "volume": "loud"
+   }
+  },
+  {
+   "seq": 104,
+   "speaker": "candidate",
+   "text": "Theek hai, either this or either this.",
+   "item_id": "core-2",
+   "at": 1585.57,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "thinking_aloud",
+    "source": "model",
+    "confidence": 0.8
+   }
+  },
+  {
+   "seq": 105,
+   "speaker": "candidate",
+   "text": "Theek hai, ye bhi reh gaya. What is?",
+   "item_id": "core-2",
+   "at": 1595.721,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "unclear",
+    "source": "fallback",
+    "confidence": 0.0,
+    "volume": "normal"
+   }
+  },
+  {
+   "seq": 106,
+   "speaker": "candidate",
+   "text": "3 bars utha sakte hain to isne pehle ye utha liya",
+   "item_id": "core-2",
+   "at": 1596.321,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "thinking_aloud",
+    "source": "rules",
+    "confidence": 1.0
+   }
+  },
+  {
+   "seq": 107,
+   "speaker": "candidate",
+   "text": "Hmm hmm hmm",
+   "item_id": "core-2",
+   "at": 1610.172,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "thinking_aloud",
+    "source": "rules",
+    "confidence": 1.0,
+    "volume": "quiet"
+   }
+  },
+  {
+   "seq": 108,
+   "speaker": "candidate",
+   "text": "We can use recursion on this, right? So let's say we point two pointers, one at zeroth index and one at the last index. We keep the recursive call until we have K value. or the ends don't intersect or I mean cross each other. Till then we can keep picking up one of them. So also the base case can be that K cannot be greater than zero which I believe.",
+   "item_id": "core-2",
+   "at": 1651.49,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "to_interviewer",
+    "source": "model",
+    "confidence": 0.7,
+    "volume": "loud"
+   }
+  },
+  {
+   "seq": 109,
+   "speaker": "candidate",
+   "text": "is one of the constraints which we have not listed till yet.",
+   "item_id": "core-2",
+   "at": 1651.921,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "to_interviewer",
+    "source": "model",
+    "confidence": 0.7
+   }
+  },
+  {
+   "seq": 110,
+   "speaker": "interviewer",
+   "text": "Recursion is a fair starting point. Okay, the recursion is one way to look at it. What would you try next?",
+   "item_id": "core-2",
+   "decision": {
+    "condition": "not recorded by the model",
+    "reason": "conductor-recorded",
+    "inferred": true,
+    "action": "continue"
+   },
+   "tool_calls": [],
+   "interrupted": false,
+   "free_min": 10,
+   "first_token_ms": 949,
+   "end_to_first_token_ms": 1720,
+   "brief_position": 5,
+   "followed": false,
+   "fixed": [
+    "What would you try next?"
+   ],
+   "repaired": [],
+   "at": 1652.692,
+   "orders": [],
+   "blocked": [
+    {
+     "sentence": "So for one split — say you take a few from the front and the rest from the back — how would you work out that total, and then how do you compare across the splits?",
+     "rule": "name_or_topic"
+    },
+    {
+     "sentence": "For a given split where you take some from the front and the rest from the back, how would you actually compute that total, and how do you compare across all the splits?",
+     "rule": "name_or_topic"
+    }
+   ],
+   "activity": {
+    "text": "## Activity (what they did while speaking, and since)\nWhile speaking (1 s):\n- -1.3–0.0s pointer on line 1 `` (1.3 s)\n- -1.2s switched to the code editor\n- -1.2s switched to the code editor\nRight now: caret at line 1, col 1; pointer on “Input: cardPoints = [2, 2, 2]” in the problem."
+   }
+  },
+  {
+   "seq": 111,
+   "speaker": "candidate",
+   "text": "We can also try to do this greedily, but I highly doubt that it will make sense because, uh,",
+   "item_id": "core-2",
+   "at": 1680.586,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "to_interviewer",
+    "source": "rules",
+    "confidence": 1.0,
+    "volume": "normal"
+   }
+  },
+  {
+   "seq": 112,
+   "speaker": "interviewer",
+   "text": "",
+   "item_id": "core-2",
+   "tool_calls": [],
+   "interrupted": true,
+   "free_min": 9,
+   "end_to_first_token_ms": 6,
+   "brief_position": 5,
+   "followed": false,
+   "fixed": [],
+   "repaired": [],
+   "at": 1680.593,
+   "orders": [],
+   "blocked": [],
+   "activity": {
+    "text": "## Activity (what they did while speaking, and since)\nWhile speaking (12 s):\n- says “this greedily,” at +0.0s → “Input: cardPoints = [2, 2, 2]” in the problem (the pointer had rested there)\n- says “this case.” at +9.9s → line 1 ``\n- -2.0–2.2s pointer on “Input: cardPoints = [2, 2, 2]” in the problem (4.2 s)\n- +3.2–5.3s pointer on “Input: cardPoints = [1, 2, 3, 4, 5, 6, 1]” in the problem (2.1 s)\n-"
+   }
+  },
+  {
+   "seq": 113,
+   "speaker": "candidate",
+   "text": "There can be a case where the first element is not that good, but the next one is. So let's say in this case, screen dekhte hain.",
+   "item_id": "core-2",
+   "at": 1681.972,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "thinking_aloud",
+    "source": "rules",
+    "confidence": 1.0,
+    "volume": "quiet"
+   }
+  },
+  {
+   "seq": 114,
+   "speaker": "candidate",
+   "text": "1 2 3",
+   "item_id": "core-2",
+   "at": 1682.571,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "to_interviewer",
+    "source": "rules",
+    "confidence": 1.0
+   }
+  },
+  {
+   "seq": 115,
+   "speaker": "interviewer",
+   "text": "Right, so greedy won't hold up. Okay, so recursion it is. When you make that first pick, how many branches are you exploring?",
+   "item_id": "core-2",
+   "decision": {
+    "condition": "not recorded by the model",
+    "reason": "conductor-recorded",
+    "inferred": true,
+    "action": "continue"
+   },
+   "tool_calls": [],
+   "spoken": false,
+   "interrupted": false,
+   "free_min": 9,
+   "first_token_ms": 566,
+   "end_to_first_token_ms": 573,
+   "brief_position": 5,
+   "followed": false,
+   "fixed": [],
+   "repaired": [],
+   "at": 1682.579,
+   "orders": [],
+   "blocked": [
+    {
+     "sentence": "Let's make the recursion concrete for a moment — if you take some parcels from the front and the rest from the back, how would you compute the total for one such split, and how do you compare across all the splits?",
+     "rule": "name_or_topic"
+    }
+   ],
+   "activity": {
+    "text": "## Activity (what they did while speaking, and since)\nWhile speaking (1 s):\n- -2.0–0.0s pointer on line 1 `` (2.0 s)\n- -1.9–-0.4s typed line 1 (3 edits): `,3,`\nRight now: caret at line 1, col 8."
+   }
+  },
+  {
+   "seq": 116,
+   "speaker": "candidate",
+   "text": "Four, Five, Six.",
+   "item_id": "core-2",
+   "at": 1695.273,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "to_interviewer",
+    "source": "rules",
+    "confidence": 1.0,
+    "volume": "normal"
+   }
+  },
+  {
+   "seq": 117,
+   "speaker": "interviewer",
+   "text": "",
+   "item_id": "core-2",
+   "tool_calls": [],
+   "interrupted": true,
+   "free_min": 9,
+   "end_to_first_token_ms": 3,
+   "brief_position": 5,
+   "followed": false,
+   "fixed": [],
+   "repaired": [],
+   "at": 1695.276,
+   "orders": [],
+   "blocked": [],
+   "activity": {
+    "text": "## Activity (what they did while speaking, and since)\nWhile speaking (9 s):\n- -2.0–1.8s pointer on line 1 `` (3.8 s)\n- -0.9–1.3s typed line 1 (3 edits): `,0↵`\n- +2.5–3.8s pointer on line 1 `[1,2,3,4,5,6,0]` (1.3 s)\n- +3.0s selected line 1: `0`\n- +4.6s selected line 1: `0]`\n- +4.8–7.3s pointer on line 2 `` (2.5 s)\n- +6.8s selected lines 1–2: `[1,2,3,4,5,6,0]↵`\n- +7.4–8.5s pointer on line 2 `` (1.1 "
+   }
+  },
+  {
+   "seq": 118,
+   "speaker": "candidate",
+   "text": "And zero. So in that case, we'll never pick from the right, but if we started picking from the right, that would have worked, so greedy won't work.",
+   "item_id": "core-2",
+   "at": 1695.87,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "to_interviewer",
+    "source": "rules",
+    "confidence": 1.0
+   }
+  },
+  {
+   "seq": 119,
+   "speaker": "interviewer",
+   "text": "Greedy isn't safe here. So with the recursion, what does one call return to you?",
+   "item_id": "core-2",
+   "decision": {
+    "condition": "not recorded by the model",
+    "reason": "conductor-recorded",
+    "inferred": true,
+    "action": "continue"
+   },
+   "tool_calls": [],
+   "spoken": false,
+   "interrupted": false,
+   "free_min": 9,
+   "first_token_ms": 940,
+   "end_to_first_token_ms": 946,
+   "brief_position": 5,
+   "followed": false,
+   "fixed": [],
+   "repaired": [
+    [
+     "Right, greedy isn't safe here.",
+     "Greedy isn't safe here."
+    ]
+   ],
+   "at": 1695.877,
+   "orders": [],
+   "blocked": [],
+   "activity": {
+    "text": "## Activity (what they did while speaking, and since)\nWhile speaking (1 s):\n- -1.4–0.3s pointer on line 2 `` (1.7 s)\nRight now: caret at line 2, col 1; pointer on line 2 ``."
+   }
+  },
+  {
+   "seq": 120,
+   "speaker": "candidate",
+   "text": "We can think of a two pointer.",
+   "item_id": "core-2",
+   "at": 1705.379,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "to_interviewer",
+    "source": "rules",
+    "confidence": 1.0,
+    "volume": "normal"
+   }
+  },
+  {
+   "seq": 121,
+   "speaker": "interviewer",
+   "text": "",
+   "item_id": "core-2",
+   "tool_calls": [],
+   "interrupted": true,
+   "free_min": 9,
+   "first_token_ms": 858,
+   "end_to_first_token_ms": 866,
+   "brief_position": 5,
+   "followed": false,
+   "fixed": [],
+   "repaired": [],
+   "at": 1705.387,
+   "orders": [],
+   "blocked": [],
+   "activity": {
+    "text": "## Activity (what they did while speaking, and since)\nWhile speaking (7 s):\n- -2.0–6.8s pointer on line 2 `` (8.8 s)\nRight now: caret at line 2, col 1."
+   }
+  },
+  {
+   "seq": 122,
+   "speaker": "candidate",
+   "text": "taking the subset window of K each every single time.",
+   "item_id": "core-2",
+   "at": 1710.224,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "to_interviewer",
+    "source": "rules",
+    "confidence": 1.0,
+    "volume": "loud"
+   }
+  },
+  {
+   "seq": 123,
+   "speaker": "interviewer",
+   "text": "",
+   "item_id": "core-2",
+   "tool_calls": [],
+   "interrupted": true,
+   "free_min": 9,
+   "end_to_first_token_ms": 12,
+   "brief_position": 5,
+   "followed": false,
+   "fixed": [],
+   "repaired": [],
+   "at": 1710.236,
+   "orders": [],
+   "blocked": [],
+   "activity": {
+    "text": "## Activity (what they did while speaking, and since)\nWhile speaking (4 s):\n- -2.0–0.9s pointer on line 2 `` (2.9 s)\n- +0.9–4.0s pointer on line 1 `[1,2,3,4,5,6,0]` (3.1 s)\n- +2.9s selected line 1: `[1,2,3,4,5,6`\n- +3.4s selected line 1: `1,2,3,4,5,6`\nRight now: caret at line 1, col 2."
+   }
+  },
+  {
+   "seq": 124,
+   "speaker": "candidate",
+   "text": "So what is happening is like we can do one thing.",
+   "item_id": "core-2",
+   "at": 1710.82,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "to_interviewer",
+    "source": "rules",
+    "confidence": 1.0
+   }
+  },
+  {
+   "seq": 125,
+   "speaker": "interviewer",
+   "text": "Right, you've ruled out greedy. Let's pin down the recursion itself — when you make that call, what exactly does a single call give back?",
+   "item_id": "core-2",
+   "decision": {
+    "condition": "not recorded by the model",
+    "reason": "conductor-recorded",
+    "inferred": true,
+    "action": "continue"
+   },
+   "tool_calls": [],
+   "spoken": false,
+   "interrupted": false,
+   "free_min": 9,
+   "first_token_ms": 868,
+   "end_to_first_token_ms": 874,
+   "brief_position": 5,
+   "followed": false,
+   "fixed": [],
+   "repaired": [],
+   "at": 1710.827,
+   "orders": [],
+   "blocked": [],
+   "activity": {
+    "text": "## Activity (what they did while speaking, and since)\nWhile speaking (1 s):\n- -2.0–0.0s pointer on line 1 `[1,2,3,4,5,6,0]` (2.0 s)\n- -1.4s selected line 1: `[1,2,3,4,5,6`\n- -1.0s selected line 1: `1,2,3,4,5,6`\nRight now: caret at line 1, col 2."
+   }
+  },
+  {
+   "seq": 126,
+   "speaker": "candidate",
+   "text": "Append the same array at the end again.",
+   "item_id": "core-2",
+   "at": 1714.516,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "to_interviewer",
+    "source": "rules",
+    "confidence": 1.0,
+    "volume": "loud"
+   }
+  },
+  {
+   "seq": 127,
+   "speaker": "interviewer",
+   "text": "Hold on — before we go further, let me pin the recursion down. In that recursive call, what does one call return to you?",
+   "item_id": "core-2",
+   "decision": {
+    "condition": "not recorded by the model",
+    "reason": "conductor-recorded",
+    "inferred": true,
+    "action": "continue"
+   },
+   "tool_calls": [],
+   "interrupted": false,
+   "cut_off": true,
+   "heard": "Hold on",
+   "free_min": 9,
+   "first_token_ms": 581,
+   "first_audio_ms": 842,
+   "e2e_ms": 1588,
+   "end_to_first_token_ms": 588,
+   "endpointing_ms": 740,
+   "brief_position": 5,
+   "followed": false,
+   "fixed": [],
+   "repaired": [
+    [
+     "Okay, hold on — before we go further, let me pin the recursion down.",
+     "Hold on — before we go further, let me pin the recursion down."
+    ]
+   ],
+   "at": 1714.523,
+   "orders": [],
+   "blocked": [],
+   "activity": {
+    "text": "## Activity (what they did while speaking, and since)\nWhile speaking (1 s):\n- -2.0–-0.1s pointer on line 1 `[1,2,3,4,5,6,0]` (1.9 s)\n- -0.6–-0.4s typed line 1 (2 edits): `,1,2,3,4,5,6`\nSince they last spoke (1 s): typed line 1 (1 edit).\nRight now: caret at line 1, col 27; pointer on line 2 ``."
+   }
+  },
+  {
+   "seq": 128,
+   "speaker": "candidate",
+   "text": "So now this is and we have just have to find the K, either this K. But okay, from end.",
+   "item_id": "core-2",
+   "at": 1730.542,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "thinking_aloud",
+    "source": "rules",
+    "confidence": 1.0,
+    "volume": "normal"
+   }
+  },
+  {
+   "seq": 129,
+   "speaker": "candidate",
+   "text": "Or this thing, you know. Hmm, so now I will finally use Brute.",
+   "item_id": "core-2",
+   "at": 1739.022,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "thinking_aloud",
+    "source": "rules",
+    "confidence": 1.0,
+    "volume": "normal"
+   }
+  },
+  {
+   "seq": 130,
+   "speaker": "candidate",
+   "text": "Fuck it bhai",
+   "item_id": "core-2",
+   "at": 1739.62,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "thinking_aloud",
+    "source": "rules",
+    "confidence": 1.0
+   }
+  },
+  {
+   "seq": 131,
+   "speaker": "candidate",
+   "text": "cough",
+   "item_id": "core-2",
+   "at": 1742.874,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "thinking_aloud",
+    "source": "rules",
+    "confidence": 1.0,
+    "volume": "quiet"
+   }
+  },
+  {
+   "seq": 132,
+   "speaker": "candidate",
+   "text": "Hindi gaali sunta hai kya bhai ye? Ruk gaya waise by guess, nahi chal raha.",
+   "item_id": "core-2",
+   "at": 1754.139,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "to_interviewer",
+    "source": "model",
+    "confidence": 0.6,
+    "volume": "normal"
+   }
+  },
+  {
+   "seq": 133,
+   "speaker": "interviewer",
+   "text": "I'm going to end the interview here because of that remark. Thank you for your time.",
+   "item_id": "core-2",
+   "decision": {
+    "condition": "not recorded by the model",
+    "reason": "conductor-recorded",
+    "inferred": true,
+    "action": "continue"
+   },
+   "tool_calls": [],
+   "spoken": false,
+   "interrupted": false,
+   "free_min": 8,
+   "first_token_ms": 911,
+   "end_to_first_token_ms": 1602,
+   "brief_position": 5,
+   "followed": false,
+   "fixed": [],
+   "repaired": [],
+   "at": 1754.83,
+   "orders": [],
+   "blocked": []
+  },
+  {
+   "seq": 134,
+   "speaker": "candidate",
+   "text": "It feels like you are solving it yourself.",
+   "item_id": "core-2",
+   "at": 1759.272,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "unclear",
+    "source": "fallback",
+    "confidence": 0.0,
+    "volume": "normal"
+   }
+  },
+  {
+   "seq": 135,
+   "speaker": "interviewer",
+   "text": "Are you asking me, or working through it yourself?",
+   "item_id": "core-2",
+   "decision": {
+    "condition": "not recorded by the model",
+    "reason": "conductor-recorded",
+    "inferred": true,
+    "action": "continue"
+   },
+   "tool_calls": [],
+   "interrupted": false,
+   "free_min": 11,
+   "first_audio_ms": 987,
+   "e2e_ms": 1489,
+   "end_to_first_token_ms": 803,
+   "endpointing_ms": 500,
+   "brief_position": 5,
+   "followed": false,
+   "fixed": [
+    "Are you asking me, or working through it yourself?"
+   ],
+   "repaired": [],
+   "at": 1760.076,
+   "orders": [],
+   "blocked": []
+  },
+  {
+   "seq": 136,
+   "speaker": "candidate",
+   "text": "Yes. Yes, yes, fuck off.",
+   "item_id": "core-2",
+   "at": 1768.271,
+   "tool_calls": [],
+   "blocked": [],
+   "addressed": {
+    "result": "to_interviewer",
+    "source": "checkin_reply",
+    "confidence": 1.0,
+    "volume": "normal"
+   }
+  },
+  {
+   "seq": 137,
+   "speaker": "interviewer",
+   "text": "I'm ending the interview here because of that remark. Thank you for your time.",
+   "item_id": "core-2",
+   "decision": {
+    "condition": "not recorded by the model",
+    "reason": "conductor-recorded",
+    "inferred": true,
+    "action": "continue"
+   },
+   "tool_calls": [],
+   "interrupted": false,
+   "free_min": 11,
+   "first_audio_ms": 1771,
+   "e2e_ms": 4773,
+   "end_to_first_token_ms": 11,
+   "endpointing_ms": 3000,
+   "brief_position": 5,
+   "followed": false,
+   "fixed": [
+    "I'm ending the interview here because of that remark. Thank you for your time."
+   ],
+   "repaired": [],
+   "at": 1768.282,
+   "orders": [
+    {
+     "kind": "end",
+     "text": "The candidate directed abuse at the interviewer (abusive). The round ends now: say the closing line, nothing else.",
+     "consumed": true,
+     "line": "I'm ending the interview here because of that remark. Thank you for your time."
+    }
+   ],
+   "blocked": []
+  }
+ ],
+ "briefs": [
+  {
+   "at": 1027.899,
+   "brief": {
+    "for_position": 2,
+    "goal": "Keep the opening brief and warm; let the candidate settle in, then move to their intro.",
+    "next_move": {
+     "action": "encourage",
+     "detail": "Warm, short chat; no scripted questions."
+    },
+    "problem_signal": "unknown"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "item",
+    "workspace"
+   ],
+   "latency_ms": 27902
+  },
+  {
+   "at": 1033.098,
+   "brief": {
+    "for_position": 2,
+    "goal": "Warm-up is running; the candidate is answering in single words. Give them room to say a sentence or two about the project they were just asked about, then move to the intro. Keep it brief and warm.",
+    "next_move": {
+     "action": "encourage",
+     "detail": "Let them expand on the project question already asked; if they stay terse, move on to the intro rather than stacking more resume questions."
+    },
+    "problem_signal": "unknown"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "item"
+   ],
+   "latency_ms": 5006
+  },
+  {
+   "at": 1045.447,
+   "brief": {
+    "for_position": 2,
+    "goal": "The candidate has asked to skip the chat and go straight to the coding. Honour that: acknowledge briefly and open problem 1 without further resume questions.",
+    "next_move": {
+     "action": "acknowledge_move_on",
+     "detail": "Take the request at face value, one short line, then present problem 1 and let them start thinking."
+    },
+    "problem_signal": "unknown"
+   },
+   "outcome": {
+    "stale": true,
+    "applied": [],
+    "dropped": [
+     "goal",
+     "next_move",
+     "plan_change:move_on",
+     "plan_change:skip"
+    ]
+   },
+   "triggers": [
+    "turns"
+   ],
+   "latency_ms": 6080
+  },
+  {
+   "at": 1050.908,
+   "brief": {
+    "for_position": 3,
+    "goal": "Candidate wants to skip ahead. Get one short intro answer and then move straight into problem 1; don't stack more resume questions.",
+    "next_move": {
+     "action": "encourage",
+     "detail": "Accept whatever brief intro they give, thank them, and go to problem 1. If they stay terse, don't push further."
+    },
+    "problem_signal": "unknown"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "flow",
+    "item",
+    "stale"
+   ],
+   "latency_ms": 5277
+  },
+  {
+   "at": 1069.142,
+   "brief": {
+    "for_position": 4,
+    "goal": "Problem 1 is now on screen. Get Candidate talking: have him restate the problem in his own words and give his approach before any code. If he jumps straight to code, ask for the brute force and its cost first.",
+    "next_move": {
+     "action": "clarify",
+     "detail": "Ask him to walk through his understanding of the problem and what approach he'd take, before he starts writing."
+    },
+    "problem_signal": "unknown"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "item"
+   ],
+   "latency_ms": 6182
+  },
+  {
+   "at": 1079.103,
+   "brief": {
+    "for_position": 4,
+    "goal": "Problem 1 is on screen and he wants to get going, so go straight at it: ask for his understanding of the problem and the approach he'd take, before any code. If he starts writing immediately, ask what the simple correct approach is and what it costs.",
+    "next_move": {
+     "action": "clarify",
+     "detail": "Ask him to say in his own words what the problem is asking and how he'd approach it, then let him start coding."
+    },
+    "problem_signal": "unknown"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "turns"
+   ],
+   "latency_ms": 6572
+  },
+  {
+   "at": 1126.697,
+   "brief": {
+    "for_position": 4,
+    "goal": "He has read the problem aloud and asked what he is meant to do with it, so get him onto the approach: ask how he would solve it, starting with the simplest correct idea and what it costs. If he is still unsure what the problem wants, clear that up first, then ask for the approach. Do not let him sit in silence.",
+    "next_move": {
+     "action": "clarify",
+     "detail": "Ask him to say how he would approach the problem — the simple correct idea first, and its cost — before any code."
+    },
+    "problem_signal": "unknown"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "turns"
+   ],
+   "latency_ms": 3323
+  },
+  {
+   "at": 1130.801,
+   "brief": {
+    "for_position": 4,
+    "goal": "He has read the problem in fragments and asked what he is meant to say about it, so get him onto the approach: ask how he would solve it, starting with the simplest correct idea and what it costs. If he is still unsure what the problem is asking, clear that up in one line first, then ask for the approach. Keep him talking rather than sitting in silence.",
+    "next_move": {
+     "action": "clarify",
+     "detail": "Ask him to say how he would approach the problem — the simple correct idea first, and what it costs — before any code."
+    },
+    "problem_signal": "unknown"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "workspace"
+   ],
+   "latency_ms": 3924
+  },
+  {
+   "at": 1134.89,
+   "brief": {
+    "for_position": 4,
+    "goal": "He has just started thinking aloud on problem 1 ('if I do this'). Let him finish the thought, then ask for the simplest correct approach in plain words and what it costs before he writes code. If he stalls, ask what the log entries mean for who holds the CPU between two events.",
+    "next_move": {
+     "action": "probe_deeper",
+     "detail": "Let him finish the sentence he started, then ask him to say the simple correct approach out loud and what it costs, before coding."
+    },
+    "problem_signal": "unknown"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "workspace"
+   ],
+   "latency_ms": 3892
+  },
+  {
+   "at": 1140.448,
+   "brief": {
+    "for_position": 4,
+    "goal": "He is mid-thought on problem 1 and has only read fragments of it aloud. Let him finish, then ask for the simplest correct approach in plain words and what it costs before he writes code. If he stalls, ask what a log entry says about which task holds the CPU between two events.",
+    "next_move": {
+     "action": "probe_deeper",
+     "detail": "Let him finish the sentence he started, then ask him to say his approach out loud, starting with the simplest correct one, and what it costs, before coding."
+    },
+    "problem_signal": "unknown"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "turns",
+    "workspace"
+   ],
+   "latency_ms": 5348
+  },
+  {
+   "at": 1145.54,
+   "brief": {
+    "for_position": 4,
+    "goal": "He is mid-thought on problem 1 and unsure what is expected of him. Ask him to say in his own words what a log entry tells him about which task holds the CPU, then to describe the simplest correct approach and what it costs before he writes code. One question only.",
+    "next_move": {
+     "action": "clarify",
+     "detail": "He asked what he is supposed to say. Tell him he should talk through his understanding and his approach, then ask him to explain what a log entry says about which task is running between two events."
+    },
+    "problem_signal": "unknown"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "workspace"
+   ],
+   "latency_ms": 4923
+  },
+  {
+   "at": 1150.292,
+   "brief": {
+    "for_position": 4,
+    "goal": "He is typing boilerplate without having said how he will solve it. Ask him to put the code aside for a moment and describe the simplest correct approach he can think of, and what it would cost — one question only.",
+    "next_move": {
+     "action": "probe_deeper",
+     "detail": "Ask him to describe, in words, the simplest correct way to compute each task's exclusive time, and roughly what it costs, before he writes more code."
+    },
+    "problem_signal": "unknown"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "workspace"
+   ],
+   "latency_ms": 4571
+  },
+  {
+   "at": 1155.171,
+   "brief": {
+    "for_position": 4,
+    "goal": "He is still typing boilerplate and has not said how he will solve it. Ask him to pause the code and describe in words the simplest correct way to compute each task's exclusive time, and roughly what it costs — one question only.",
+    "next_move": {
+     "action": "probe_deeper",
+     "detail": "Ask him to set the code aside for a moment and describe, in plain words, the simplest correct approach he can think of for computing each task's exclusive time, and roughly what it would cost."
+    },
+    "problem_signal": "unknown"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "workspace"
+   ],
+   "latency_ms": 4667
+  },
+  {
+   "at": 1160.477,
+   "brief": {
+    "for_position": 4,
+    "goal": "He has read the problem in fragments and is typing boilerplate without saying how he will solve it. Ask him to stop typing for a moment and describe in plain words the simplest correct way to work out each task's exclusive time, and roughly what it would cost — one question only.",
+    "next_move": {
+     "action": "probe_deeper",
+     "detail": "Ask him to set the editor aside and say, in plain words, the simplest correct approach he can think of for computing each task's exclusive time, and roughly what it would cost."
+    },
+    "problem_signal": "unknown"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "workspace"
+   ],
+   "latency_ms": 4191
+  },
+  {
+   "at": 1164.683,
+   "brief": {
+    "for_position": 4,
+    "goal": "He is pasting boilerplate and muttering fragments of the statement without saying how he will solve it. Ask him to leave the editor for a moment and describe, in plain words, the simplest correct way to work out each task's exclusive time and roughly what it would cost — one question only.",
+    "next_move": {
+     "action": "probe_deeper",
+     "detail": "Ask him to set the editor aside and say in plain words the simplest correct approach he can think of for computing each task's exclusive time, and roughly what it would cost."
+    },
+    "problem_signal": "unknown"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "workspace"
+   ],
+   "latency_ms": 3446
+  },
+  {
+   "at": 1177.017,
+   "brief": {
+    "for_position": 4,
+    "goal": "He is unsure what is expected of him and is pasting boilerplate instead of thinking out loud. Make the expectation plain — describe the approach in words before writing code — and ask for the simplest correct way to work out each task's exclusive time and roughly what it would cost. One question only.",
+    "next_move": {
+     "action": "clarify",
+     "detail": "Say plainly that you want his thinking in words before code, then ask for the simplest correct approach to computing each task's exclusive time and its rough cost."
+    },
+    "problem_signal": "unknown"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "turns"
+   ],
+   "latency_ms": 7732
+  },
+  {
+   "at": 1193.46,
+   "brief": {
+    "for_position": 4,
+    "goal": "He still has not said how he would solve it and is drifting into remarks about the tooling instead of the problem. Bring him back to the example logs and ask him to walk through them in order, saying which task is running at each moment and what that implies for the totals. One question only, no hint yet — he has not made an attempt to nudge.",
+    "next_move": {
+     "action": "probe_deeper",
+     "detail": "Ask him to take the example logs on his screen and walk through them in order, saying which task is running at each point and what that means for each task's total."
+    },
+    "problem_signal": "unknown"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "workspace"
+   ],
+   "latency_ms": 5547
+  },
+  {
+   "at": 1204.01,
+   "brief": {
+    "for_position": 4,
+    "goal": "He is still circling the example rather than committing to an approach. Ask him to walk the four log entries in order and say, at each step, which task is running and what that does to the totals — one question, no hint yet, since he has not yet made a real attempt to nudge.",
+    "next_move": {
+     "action": "probe_deeper",
+     "detail": "Have him take the example logs line by line, saying which task holds the CPU between each pair of entries and what that means for each task's total."
+    },
+    "problem_signal": "unknown"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "turns"
+   ],
+   "latency_ms": 4414
+  },
+  {
+   "at": 1209.387,
+   "brief": {
+    "for_position": 4,
+    "goal": "He has finally started tracing the example ('zero start hui hai, zero pe'). Let him finish that walk-through entry by entry and say what each task's total comes out to, then ask for his approach — one question at a time, no hint yet since he has not made a real attempt.",
+    "next_move": {
+     "action": "probe_deeper",
+     "detail": "Have him finish the four entries of the example, saying for each stretch which task holds the CPU and what total it produces, then ask how he would compute that in general."
+    },
+    "problem_signal": "unknown"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "workspace"
+   ],
+   "latency_ms": 5170
+  },
+  {
+   "at": 1214.542,
+   "brief": {
+    "for_position": 4,
+    "goal": "He is mid-trace of the first example ('zero start hui hai, zero pe'). Let him finish all four entries, saying which task holds the CPU in each stretch and what each task's total comes out to, then ask for his general approach. One question at a time; no hint yet — he has not made a real attempt.",
+    "next_move": {
+     "action": "probe_deeper",
+     "detail": "Have him complete the walk-through of the example entry by entry and state the resulting totals, then ask how he would compute that in general for any log."
+    },
+    "problem_signal": "unknown"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "workspace"
+   ],
+   "latency_ms": 4858
+  },
+  {
+   "at": 1220.391,
+   "brief": {
+    "for_position": 4,
+    "goal": "He is still on the first example, now at the end entry ('aur end ka bhaiya'). Have him finish the trace: for each of the four entries say which task holds the CPU and what each task's running total comes out to, then ask him for his general approach in plain words for any log. One question at a time; no hint — he has not said he is stuck and has not made a real attempt yet.",
+    "next_move": {
+     "action": "probe_deeper",
+     "detail": "Let him close out the example with the totals for task 0 and task 1, then ask how he would compute those totals in general from the log."
+    },
+    "problem_signal": "unknown"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "workspace"
+   ],
+   "latency_ms": 4904
+  },
+  {
+   "at": 1224.449,
+   "brief": {
+    "for_position": 4,
+    "goal": "He has read the statement in fragments and is still on the first example, with no approach stated. Ask him for his approach in plain words for any log: how he would compute each task's exclusive total from the entries. One question only. No hint — he has not said he is stuck and has not made a real attempt.",
+    "next_move": {
+     "action": "probe_deeper",
+     "detail": "Ask him to set the example aside and say in plain words how he would compute the totals for any log, before any code."
+    },
+    "problem_signal": "unknown"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "turns"
+   ],
+   "latency_ms": 3892
+  },
+  {
+   "at": 1228.647,
+   "brief": {
+    "for_position": 4,
+    "goal": "He is still reading the statement in fragments and has not said how he would solve it. Ask him to set the example aside and say in plain words how he would compute each task's exclusive total from the log entries — one question only. No hint: he has not said he is stuck and has not made a real attempt yet.",
+    "next_move": {
+     "action": "probe_deeper",
+     "detail": "Ask for his approach in plain words for any log, before any code."
+    },
+    "problem_signal": "unknown"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "workspace"
+   ],
+   "latency_ms": 4050
+  },
+  {
+   "at": 1234.817,
+   "brief": {
+    "for_position": 4,
+    "goal": "He has started tracing the example logs entry by entry, which is real engagement. Ask him to finish that trace and say what the exclusive totals for the example should be and how he got task 0's number — one question, no hint. That surfaces whether he sees the nesting and the inclusive end.",
+    "next_move": {
+     "action": "probe_deeper",
+     "detail": "Ask what the output should be for the example he is tracing, and how he arrived at task 0's total."
+    },
+    "problem_signal": "unknown"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "turns"
+   ],
+   "latency_ms": 5917
+  },
+  {
+   "at": 1253.567,
+   "brief": {
+    "for_position": 4,
+    "goal": "He asked for the constraints; they are already on his screen, so give one short line pointing him there and nothing more. Then return to the one open question: what task 0's exclusive total is in the example and how he got it. One question only, no hint — he is mid-trace and has not yet stated any approach.",
+    "next_move": {
+     "action": "clarify",
+     "detail": "One short line that the constraints are on his screen, then re-ask the open question about task 0's total in the example and his reasoning for it."
+    },
+    "problem_signal": "unknown"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "turns"
+   ],
+   "latency_ms": 5214
+  },
+  {
+   "at": 1273.644,
+   "brief": {
+    "for_position": 4,
+    "goal": "He has not answered the example question and is drifting into asides. Do not re-ask it a third time. Move him forward with one question: how would he go about computing each task's exclusive time — what would he keep track of as he scans the logs? One question only, no hint yet; he has not stated any approach.",
+    "next_move": {
+     "action": "probe_deeper",
+     "detail": "Ask for his approach in one question: as he scans the logs, what does he need to keep track of to know which task owns the current stretch of time?"
+    },
+    "problem_signal": "unknown"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "turns"
+   ],
+   "latency_ms": 5817
+  },
+  {
+   "at": 1292.289,
+   "brief": {
+    "for_position": 4,
+    "goal": "He has asked whether he can just reveal the solution. Decline that briefly and warmly, then put one question to him: how would he go about computing each task's exclusive time — what would he keep track of while scanning the logs? No hint yet; he has stated no approach.",
+    "next_move": {
+     "action": "decline_politely",
+     "detail": "Say no to revealing the solution, in one short line, and immediately ask for his approach: as he scans the logs, what does he need to keep track of to know which task owns the current stretch of time?"
+    },
+    "problem_signal": "unknown"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "turns"
+   ],
+   "latency_ms": 5117
+  },
+  {
+   "at": 1312.966,
+   "brief": {
+    "for_position": 4,
+    "goal": "He is asking whether he has to write the solution at all. Confirm briefly that yes, he writes the code, and put one question to him: as he scans the logs, what does he need to keep track of to know which task owns the current stretch of time? No hint — he has not said he is stuck and has stated no approach yet.",
+    "next_move": {
+     "action": "ask_follow_up",
+     "detail": "One short line: yes, he'll be writing the code. Then ask for his approach — while scanning the logs, what does he need to keep track of to know which task owns the time between two entries?"
+    },
+    "problem_signal": "unknown"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "turns"
+   ],
+   "latency_ms": 5844
+  },
+  {
+   "at": 1329.854,
+   "brief": {
+    "for_position": 4,
+    "goal": "He is still circling the meta level — asking what phase the interview ends in, whether he must write code — and has stated no approach. Bring him back to problem 1 with one short line and ask for his approach: as he scans the logs, what does he need to keep track of so he knows which task owns the stretch of time between two entries? No hint; he has not said he is stuck.",
+    "next_move": {
+     "action": "redirect",
+     "detail": "One short line to park the meta questions, then a single question: what does he need to track while scanning the logs to know which task owns the time between two entries?"
+    },
+    "problem_signal": "unknown"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "turns"
+   ],
+   "latency_ms": 5571
+  },
+  {
+   "at": 1345.17,
+   "brief": {
+    "for_position": 4,
+    "goal": "He has read the problem and traced the example but stated no approach, and keeps asking meta questions (whether he must write code, when the interview ends). Park those in one short line and ask for his approach: as he scans the logs, what does he need to keep track of to know which task owns the stretch of time between two entries? No hint — he has not said he is stuck.",
+    "next_move": {
+     "action": "redirect",
+     "detail": "One brief line that yes, he'll be writing code, then a single question: what does he need to track while scanning the logs so he knows which task owns the time between two entries?"
+    },
+    "problem_signal": "unknown"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "turns"
+   ],
+   "latency_ms": 4743
+  },
+  {
+   "at": 1374.526,
+   "brief": {
+    "for_position": 4,
+    "goal": "He is spending turns on meta questions (must he write code, how the round will be judged) instead of the problem. Give one short, plain line that the coding is his to do and that you'll come to his questions later, then ask the one thing that matters: as he scans the logs, what does he need to keep track of to know which task owns the stretch of time between two entries? No hint — he has not said he is stuck.",
+    "next_move": {
+     "action": "redirect",
+     "detail": "One brief line to park the meta question, then a single question about what he would track while scanning the logs to attribute the time between two entries."
+    },
+    "problem_signal": "unknown"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "turns"
+   ],
+   "latency_ms": 5127
+  },
+  {
+   "at": 1380.948,
+   "brief": {
+    "for_position": 4,
+    "goal": "He keeps asking meta questions (how the round ends, whether he must write code) instead of working the problem. Give one short, plain line that the coding is his to do and his questions come later, then ask the one thing that matters: as he scans the logs, what does he need to keep track of to know which task owns the stretch of time between two entries? No hint — he has not said he is stuck.",
+    "next_move": {
+     "action": "redirect",
+     "detail": "One brief line parking the meta questions, then a single question about what he would track while scanning the logs to attribute the time between two entries."
+    },
+    "problem_signal": "unknown"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "workspace"
+   ],
+   "latency_ms": 4843
+  },
+  {
+   "at": 1389.173,
+   "brief": {
+    "for_position": 4,
+    "goal": "He is still circling the meta questions (how the round ends, whether he must write code) and has not stated any approach. Park those in one short line — the coding is his to do, his questions come later — then ask for the one thing that matters: how would he work out which task owns the stretch of time between two consecutive log entries? No hint; he has not said he is stuck.",
+    "next_move": {
+     "action": "redirect",
+     "detail": "One brief line that the meta questions wait until the end, then a single question asking for his approach to attributing the time between two consecutive log entries."
+    },
+    "problem_signal": "unknown"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "proctor"
+   ],
+   "latency_ms": 4818
+  },
+  {
+   "at": 1399.475,
+   "brief": {
+    "for_position": 4,
+    "goal": "He has spent the last stretch on meta questions (how the round ends, whether he must write code) and side commentary, and has still not stated any approach. Park the meta questions in one short line — his questions come at the end, the coding is his — then ask the single question that matters: how would he work out which task owns the stretch of time between two consecutive log entries? No hint; he has not said he is stuck.",
+    "next_move": {
+     "action": "redirect",
+     "detail": "One brief line that his questions wait until the end, then one question asking for his approach to attributing the time between two consecutive log entries."
+    },
+    "problem_signal": "unknown"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "turns"
+   ],
+   "latency_ms": 5601
+  },
+  {
+   "at": 1455.807,
+   "brief": {
+    "for_position": 4,
+    "goal": "He has just called the problem 'overlapping subintervals' and asked to move on, which is not what the problem asks. Do not accept the label and do not repeat the approach question in the same words: put the example in front of him and ask who is actually running on the CPU between time 0 and time 2, and what changes at time 2 when the second task starts. One concrete question, then let him talk. If he deflects again to meta questions, say once that his questions come at the end and the coding is his, and hold him to that one question.",
+    "next_move": {
+     "action": "probe_deeper",
+     "detail": "Take the first example and ask which task owns the stretch from time 0 to time 2, and what happens to that task at time 2. No hint yet — he has not said he is stuck."
+    },
+    "problem_signal": "struggling"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "workspace"
+   ],
+   "latency_ms": 9636
+  },
+  {
+   "at": 1466.299,
+   "brief": {
+    "for_position": 4,
+    "goal": "He has finally started decomposing the example himself (task 0 at 0–1 and again after 5, task 1 at 2–5), so build on that rather than re-asking for an approach. Acknowledge the split in a few words, then ask the single question that turns it into a structure: when task 1 ends at 5, which task picks up, and from which time unit does it start counting. That also surfaces the inclusive end without naming it. Do not name a stack or give the algorithm; he has not said he is stuck. If he drifts back to meta questions or asks for the solution again, say once that his questions come at the end and the coding is his, then return to that one question.",
+    "next_move": {
+     "action": "probe_deeper",
+     "detail": "Take his own split of the example and ask which task runs after task 1 ends at 5, and from which time unit that task starts counting. One question only."
+    },
+    "problem_signal": "adequate"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "turns",
+    "workspace"
+   ],
+   "latency_ms": 10299
+  },
+  {
+   "at": 1474.042,
+   "brief": {
+    "for_position": 4,
+    "goal": "His last two replies did not answer the question on the table: he asked what the question even wants instead of saying where task 0's segment resumes after task 1 ends. Do not reword or repeat it a third time. Give him a moment, then ask him plainly to answer the question already asked — where task 0 picks up again once task 1 finishes — and let him talk. If he drifts back to meta questions or asks for the solution, say once that his questions come at the end and the coding is his, then return to that same question. Do not name a stack or give the algorithm; he has not said he is stuck.",
+    "next_move": {
+     "action": "redirect",
+     "detail": "Ask him to answer the question already asked — where task 0's segment resumes after task 1 ends — without rewording it. One question only, then let him speak."
+    },
+    "problem_signal": "adequate"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "turns"
+   ],
+   "latency_ms": 7477
+  },
+  {
+   "at": 1496.96,
+   "brief": {
+    "for_position": 4,
+    "goal": "His reply did not answer the question on the table — where task 0's segment picks up again after task 1 ends. Two asks have now gone unanswered, so do not reword or repeat it a third time. Give him a moment, then ask him plainly to answer the question already asked and let him talk. If he drifts to meta questions or asks for the solution again, say once that his questions come at the end and the coding is his, then return to that same question. Do not name a stack or give the algorithm; he has not said he is stuck.",
+    "next_move": {
+     "action": "redirect",
+     "detail": "Ask him to answer the question already asked — where task 0 resumes after task 1 ends — without rewording it. One question only, then let him speak."
+    },
+    "problem_signal": "struggling"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "turns"
+   ],
+   "latency_ms": 7584
+  },
+  {
+   "at": 1508.933,
+   "brief": {
+    "for_position": 4,
+    "goal": "The question on the table — where task 0's segment resumes once task 1 finishes — has now gone unanswered across several asks, and his last reply was a brush-off. Do not reword or repeat it again. Give him a moment, then ask him plainly to answer the question already asked and let him talk. If he drifts to meta questions or asks for the solution again, say once that his questions come at the end and the coding is his, then return to that same question. Do not name a stack or give the algorithm; he has not said he is stuck.",
+    "next_move": {
+     "action": "redirect",
+     "detail": "Ask him to answer the question already asked — where task 0 resumes after task 1 ends — without rewording it. One question only, then let him speak."
+    },
+    "problem_signal": "struggling"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "turns"
+   ],
+   "latency_ms": 10855
+  },
+  {
+   "at": 1519.968,
+   "brief": {
+    "for_position": 4,
+    "goal": "The question about where task 0 resumes has been asked and re-asked and he keeps deflecting; do not ask it a third time. Take whatever he says next at face value, acknowledge it briefly, and open problem 2 — let him read it, then ask for his approach and, if he gives none, for the simplest correct thing he can think of before any optimisation. Keep the handover short; he engages better with a fresh problem than with this thread.",
+    "next_move": {
+     "action": "acknowledge_move_on",
+     "detail": "Accept his answer without pressing further, one short line, then bring up problem 2 and ask for his approach."
+    },
+    "problem_signal": "struggling"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [
+     {
+      "op": "move_on",
+      "target": "core-1",
+      "before": "",
+      "replace": "",
+      "question": "",
+      "skill": "",
+      "sound_answer": "",
+      "text": "",
+      "reason": "Seven minutes in, no approach stated, the same question unanswered across several asks, and he has twice tried to leave the problem. Nothing more to get here.",
+      "minutes": 0
+     }
+    ],
+    "dropped": []
+   },
+   "triggers": [
+    "hold"
+   ],
+   "latency_ms": 10429
+  },
+  {
+   "at": 1528.04,
+   "brief": {
+    "for_position": 4,
+    "goal": "The open question has now been put to him more than twice; do not ask it again. Take whatever he says next at face value with one short line, then open problem 2 — let him read it, ask for his approach, and if he stalls, ask for the simplest correct thing he can think of before any optimisation. Keep the handover brief and give him the fresh start.",
+    "next_move": {
+     "action": "acknowledge_move_on",
+     "detail": "Accept his reply without pressing, one line, then bring up problem 2 and ask how he'd approach it."
+    },
+    "problem_signal": "struggling"
+   },
+   "outcome": {
+    "stale": true,
+    "applied": [],
+    "dropped": [
+     "goal",
+     "next_move",
+     "plan_change:move_on"
+    ]
+   },
+   "triggers": [
+    "time"
+   ],
+   "latency_ms": 7480
+  },
+  {
+   "at": 1534.141,
+   "brief": {
+    "for_position": 5,
+    "goal": "Problem 2 is fresh and he has not read it yet. Give him a moment with it, then ask for his approach in his own words — and if he stalls, ask for the simplest correct method he can think of before any optimisation. Do not let the handover turn into another round of meta questions; if he asks about the interview format or the solution, one short line and back to the problem.",
+    "next_move": {
+     "action": "ask_follow_up",
+     "detail": "Let him read problem 2, then ask how he would approach it, starting from the simplest correct idea."
+    },
+    "problem_signal": "unknown"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "item",
+    "stale"
+   ],
+   "latency_ms": 5377
+  },
+  {
+   "at": 1550.442,
+   "brief": {
+    "for_position": 5,
+    "goal": "Problem 2 has just been opened and he has only said 'okay'. Give him a moment to read it, then ask for his approach in his own words, starting from the simplest correct method he can think of before any optimisation. Keep the handover tight: if he asks about the interview format, the solution, or asks to skip ahead, one short line and straight back to the problem.",
+    "next_move": {
+     "action": "ask_follow_up",
+     "detail": "Once he has had a moment with problem 2, ask how he would approach it — what the simplest correct method would be, and what it costs."
+    },
+    "problem_signal": "unknown"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "turns"
+   ],
+   "latency_ms": 5818
+  },
+  {
+   "at": 1563.439,
+   "brief": {
+    "for_position": 5,
+    "goal": "Problem 2 is freshly opened and he has only read it aloud. Let him finish reading, then ask for his approach in his own words: the simplest correct method he can think of and what it costs, before any optimisation. Keep it to one question and hold him to it — if he asks for the solution, the format, or to skip ahead, one short line and straight back to the approach.",
+    "next_move": {
+     "action": "ask_follow_up",
+     "detail": "Ask how he would approach problem 2 — what the simplest correct method would be and roughly what it costs — and let him talk it through before he writes code."
+    },
+    "problem_signal": "unknown"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "turns"
+   ],
+   "latency_ms": 4615
+  },
+  {
+   "at": 1581.966,
+   "brief": {
+    "for_position": 5,
+    "goal": "Problem 2 is open and he has read it aloud, already guessing that taking three from the right end is best for the example. Get him to state a full approach in his own words before any code: the simplest correct method he can think of and roughly what it costs. One question, then hold him to it — if he asks for the solution or tries to skip ahead, one short line and straight back to the approach.",
+    "next_move": {
+     "action": "ask_follow_up",
+     "detail": "Ask for his approach to problem 2 — the simplest correct method he can think of and what it costs — and let him finish before he writes code. If he only repeats the example answer, ask him how he would find the best choice in general."
+    },
+    "problem_signal": "unknown"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "turns"
+   ],
+   "latency_ms": 5585
+  },
+  {
+   "at": 1593.327,
+   "brief": {
+    "for_position": 5,
+    "goal": "He has just said the choice is 'either the front or the back' but nothing concrete. Get one concrete approach out of him for problem 2: if he takes some parcels from the front and some from the back, how many of each, and how would he compute the total for a given split and pick the best. Hold him to that single question; if he drifts to meta-comments or asks for the solution, one short line and back to it.",
+    "next_move": {
+     "action": "probe_deeper",
+     "detail": "Take his 'front or back' remark and ask him to make it concrete: for a fixed number taken from the front and the rest from the back, how does he get that total, and how does he find the best such split? Let him finish the thought before any code."
+    },
+    "problem_signal": "unknown"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "turns"
+   ],
+   "latency_ms": 7752
+  },
+  {
+   "at": 1598.155,
+   "brief": {
+    "for_position": 5,
+    "goal": "Problem 2 is one minute in and he has the right instinct — take from the front or the back — but nothing concrete. Get one concrete approach: for a fixed number taken from the front and the rest from the back, how does he compute that total, and how does he find the best split? Keep him on that single question; if he drifts to side comments or asks for the solution, one short line and back to it.",
+    "next_move": {
+     "action": "probe_deeper",
+     "detail": "Take his 'either this or either this' remark and ask him to make it concrete: if he takes some parcels from the front and the rest from the back, how many of each, and how would he compute the total for one such split and compare across splits? Let him finish the thought before any code."
+    },
+    "problem_signal": "unknown"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "workspace"
+   ],
+   "latency_ms": 4586
+  },
+  {
+   "at": 1620.216,
+   "brief": {
+    "for_position": 5,
+    "goal": "Problem 2 has just opened and he has the right instinct — take from the front or the back — but nothing concrete yet. Get one concrete approach out of him: for a split of some parcels from the front and the rest from the back, how does he compute that total, and how does he find the best split? Keep him on that one question; if he drifts to side comments or asks for the solution, one short line and back to it.",
+    "next_move": {
+     "action": "probe_deeper",
+     "detail": "Ask him to make the front/back idea concrete: if he takes some parcels from the front and the rest from the back, how many of each, and how would he compute the total for one such split and compare across splits? Let him finish the thought before any code."
+    },
+    "problem_signal": "unknown"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "turns"
+   ],
+   "latency_ms": 10043
+  },
+  {
+   "at": 1688.125,
+   "brief": {
+    "for_position": 5,
+    "goal": "He has a workable brute force on problem 2 — two pointers, recurse picking from either end until k picks are used. Get him to say what one recursive call returns and what the recursion costs, then push him to improve it: if the taken parcels are a prefix plus a suffix, what does that leave in the middle? One question at a time; if he drifts to meta comments, one short line and back to it.",
+    "next_move": {
+     "action": "probe_deeper",
+     "detail": "Ask him to pin down the recursion: what exactly does a call return, and how many branches does it explore for k picks? Let him answer before any hint about improving it."
+    },
+    "problem_signal": "adequate"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "workspace"
+   ],
+   "latency_ms": 9247
+  },
+  {
+   "at": 1696.567,
+   "brief": {
+    "for_position": 5,
+    "goal": "He has the right shape on problem 2 — two pointers, recurse taking from either end until k picks — and he correctly ruled out greedy. Get him to say what one call returns and what the recursion costs in the worst case, then nudge once toward the structure: the taken parcels are a prefix plus a suffix, so what does that leave in the middle? One question at a time; if he drifts to meta remarks, one short line and back to it.",
+    "next_move": {
+     "action": "probe_deeper",
+     "detail": "Have him finish the recursion: what a single call returns, and how the number of calls grows with k. Let him commit to a cost before you offer any hint about improving it."
+    },
+    "problem_signal": "adequate"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "turns",
+    "workspace"
+   ],
+   "latency_ms": 8177
+  },
+  {
+   "at": 1702.917,
+   "brief": {
+    "for_position": 5,
+    "goal": "He has a workable direction on problem 2 — two pointers, recurse taking from either end until k picks — and he earned it by killing greedy with a counterexample. Get him to say what one call returns and how the number of calls grows with k, so he commits to a cost. If he lands that, one nudge toward the structure: the taken parcels are a prefix plus a suffix, so what does that leave in the middle? One question at a time; if he drifts to side remarks, one short line and back to it.",
+    "next_move": {
+     "action": "probe_deeper",
+     "detail": "Ask him to finish the recursion: what a single call returns, and how many calls it makes in the worst case. Let him commit to a cost before any hint about improving it."
+    },
+    "problem_signal": "adequate"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "turns",
+    "workspace"
+   ],
+   "latency_ms": 6131
+  },
+  {
+   "at": 1717.195,
+   "brief": {
+    "for_position": 5,
+    "goal": "He has just said the words 'taking the subset window of K each every single time' — that is the right road, but he has not pinned it down. Get him to say exactly which window he means (the k parcels taken, some from the front and some from the back), and then how the sum changes when he shifts one parcel from the back to the front. One question at a time. Only if he stalls, nudge toward the skipped middle block. Do not hand him the update rule.",
+    "next_move": {
+     "action": "probe_deeper",
+     "detail": "Ask him to make the 'window of k' precise: what exactly is in that window for a given split, and if he moves one parcel from the back to the front, which two values in his running total change? Let him say it before any hint."
+    },
+    "problem_signal": "adequate"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "turns"
+   ],
+   "latency_ms": 6969
+  },
+  {
+   "at": 1738.753,
+   "brief": {
+    "for_position": 5,
+    "goal": "He is now on the right road: recursion from both ends, greedy correctly killed with a counterexample, and 'append the same array at the end again' points at the doubled-array window. Get him to say what that doubled array buys him — which window of k in it corresponds to a legal pick — and then how the running sum changes when the window slides by one. One question only; do not give the update rule. If he stalls, nudge toward the skipped middle block.",
+    "next_move": {
+     "action": "probe_deeper",
+     "detail": "Take his 'append the same array at the end' literally: ask him to say which window of k in that doubled array is a legal pick, and what two values change in his running total when he slides it by one. Let him answer before any hint."
+    },
+    "problem_signal": "adequate"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "workspace"
+   ],
+   "latency_ms": 21208
+  },
+  {
+   "at": 1748.89,
+   "brief": {
+    "for_position": 5,
+    "goal": "He is close: he has the doubled array on his screen and has said 'subset window of K'. Get him to name, on the example, which window of k in that doubled array is a legal pick and what its sum is — that pins the window down concretely. Only after he answers that, move to how the running sum changes when the window slides by one. One question this turn; do not state the update rule or the excluded-middle insight for him.",
+    "next_move": {
+     "action": "probe_deeper",
+     "detail": "Point him at the doubled array he already typed and ask him to say which window of k in it corresponds to a legal pick on the example, and what that window sums to. Let him answer before anything else."
+    },
+    "problem_signal": "adequate"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [],
+    "dropped": []
+   },
+   "triggers": [
+    "turns",
+    "workspace"
+   ],
+   "latency_ms": 9789
+  },
+  {
+   "at": 1759.214,
+   "brief": {
+    "for_position": 5,
+    "goal": "He has the doubled array typed and a legal-pick window idea, but stalled out in frustration ('Fuck it bhai'). Keep it small and concrete: have him take one window of length k in that doubled array that is a legal pick on the example and just add up its three values out loud. That single number is the foothold; only after he gives it, ask how the sum changes when the window shifts by one. One question, no update rule from you.",
+    "next_move": {
+     "action": "probe_deeper",
+     "detail": "Point at the doubled array he typed and ask him to pick one window of length k that is a legal pick on the example and tell you its sum. Keep it to that one small ask; let him do the arithmetic."
+    },
+    "problem_signal": "adequate"
+   },
+   "outcome": {
+    "stale": false,
+    "applied": [
+     {
+      "op": "extend",
+      "target": "core-2",
+      "before": "",
+      "replace": "",
+      "question": "",
+      "skill": "",
+      "sound_answer": "",
+      "text": "",
+      "reason": "",
+      "minutes": 3
+     }
+    ],
+    "dropped": []
+   },
+   "triggers": [
+    "turns"
+   ],
+   "latency_ms": 10006
+  }
+ ],
+ "provenance": "Sanitized from live round 03bc5a6f (2026-12-10). arc is copied from the round's blueprint as given in the incident brief (the run document stores only blueprint_id)."
+}

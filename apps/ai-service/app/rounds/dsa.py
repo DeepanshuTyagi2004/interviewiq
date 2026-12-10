@@ -150,6 +150,9 @@ DIRECTOR: tuple[str, ...] = (
      "and update it every brief. Reading the problem aloud, thinking aloud, muttering, quiet speech and silence on a problem are not "
      'struggling. Before the candidate has had the minimum time on it (8 minutes, or 60% of its timebox if that is longer), keep problem_signal "unknown" or '
      '"adequate" unless they asked for help twice or gave up.'),
+    ('- approach and approach_viable: in one short sentence, the approach the candidate is taking NOW (never one they tried and dropped; empty if they '
+     'have none yet), and "yes" if it can work or is close, "no" if it is a dead end, "unknown" if you cannot tell. Update both every brief: the '
+     'interviewer follows a viable approach instead of asking again about one they left.'),
 )
 
 # Live overrides of the blueprint's pol1 request policies (spec 5.7, "live-pol1").

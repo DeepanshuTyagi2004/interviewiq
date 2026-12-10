@@ -8,11 +8,17 @@ from typing import Collection
 from app.interviewer.lines import matches, put_up_ordinals, sentence_part
 from app.interviewer.plan import _AREAS, mentions
 
+# A true farewell form only (audit 2026-12-10): "Take care of the null case", "take care with the off by one", "thanks for your time on that
+# explanation" and "best of luck with the second one" are ordinary mid-round speech and carry on past the phrase, so each phrase has a lookahead
+# that refuses the carrying-on word. "That's all the time we have" and "thank you for coming in" are farewells the old list missed.
+_TIME_CARRIES_ON = r"(?!\s+(?:on|with|in|during|explaining|walking|working|going|spent|so far)\b)"
 _FAREWELL = re.compile(
-    r"\b(take care|have a (?:great|good|nice|wonderful|lovely) (?:day|one|evening|week|weekend)|all the best|best of luck|"
-    r"good ?bye|that'?s all from my side|that is all from my side|debrief will follow|we'?ll be in touch|"
-    r"we will be in touch|speak soon|thanks? (?:you )?for your time|thank you for your time|let'?s close out|i'?ll wrap up here|we'?ll close here|"
-    r"i'?ll end it here)\b", re.IGNORECASE)
+    r"\b(take care(?!\s+(?:of|with|to|not|when|that|about|in|on)\b)|"
+    r"have a (?:great|good|nice|wonderful|lovely) (?:day|one|evening|week|weekend)|all the best(?!\s+(?:with|on)\b)|best of luck(?!\s+(?:with|on)\b)|"
+    r"good ?bye|that'?s all from my side|that is all from my side|that'?s all the time we have|debrief will follow|we'?ll be in touch|"
+    r"we will be in touch|speak soon|thank(?:s| you) for coming in\b|"
+    r"thanks? (?:you )?for your time" + _TIME_CARRIES_ON + r"|thank you for your time" + _TIME_CARRIES_ON + r"|let'?s close out|i'?ll wrap up here|we'?ll close here|"
+    r"i'?ll end it here)", re.IGNORECASE)
 
 
 def is_farewell(text: str) -> bool:
@@ -102,7 +108,7 @@ def addresses_the_candidate(text: str) -> bool:
     return bool(_ASKS.search(text or ""))
 
 
-_PROBLEM_WORD = re.compile(r"\b(?:problems?|coding|exercise)\b", re.IGNORECASE)
+_PROBLEM_WORD = re.compile(r"\b(?:problems?|coding|exercise|design questions?)\b", re.IGNORECASE)      # a design round's problem is "the design question"
 _NOW_CUE = re.compile(
     r"\bnow\b|\bscreen\b|\bonto\b|\binto\b|\bget (?:you )?to\b|\bappear|\bpull(?:ing)?\b|\bput(?:ting)?\b|\bshow(?:ing)?\b|\bmove (?:on )?to\b|"
     r"\bjump|\bdive|\bkick off\b|\btackle\b|\b(?:is|are|was|'s)\s+up\b|\bup (?:on|for)\b|\b(?:bring|bringing)\b[^.?!]{0,14}\bup\b|\bready\b|"
@@ -171,10 +177,17 @@ def outline_mismatch(text: str, areas: Collection[str], projects: Collection[str
     return None
 
 
-_CODING_NOW = re.compile(
-    r"\blet'?s\b[^.?!]{0,30}\b(?:technical|coding|problem[- ]solving|dsa)\b|"
-    r"\b(?:move|moving|switch|switching|turn|turning|jump|jumping|dive|diving|get|getting|go|going)\b[^.?!]{0,20}\b(?:to|into|onto)\b[^.?!]{0,16}\b(?:technical|coding|problem[- ]solving)\b|"
-    r"\btime (?:for|to)\b[^.?!]{0,16}\b(?:technical|coding|problem[- ]solving)\b", re.IGNORECASE)
+# "...the technical/coding part" must END the clause (a part word, "now", "then", an "of the round" tail): "Let's discuss the technical approach first" and
+# "Let's dive into the technical side of your project" are ordinary talk about the work, not the coding part starting (audit 2026-12-10: the old
+# `let's ... technical` match made rule coding_again block them once coding had started).
+_CN_KEY = r"(?:technical|coding|problem[- ]solving|dsa)"
+_CN_END = (r"(?:\s+(?:part|round|section|portion|questions?|problems?|stuff|bit|segment))*(?:\s+of\s+(?:the|this)\s+(?:interview|round|session))?"
+           r"(?:\s+(?:now|then))*(?=\s*(?:[.?!,;\u2014\u2013-]|$))")
+_CODING_NOW_CORE = (r"\blet'?s\s+(?:get|move|jump|dive|go|start|begin|switch|turn|head)\b[^.?!\u2014\u2013-]{0,25}?\b" + _CN_KEY + _CN_END + r"|"
+                    r"\b(?:move|moving|switch|switching|turn|turning|jump|jumping|dive|diving|get|getting|go|going|head|heading)\b[^.?!\u2014\u2013-]{0,20}\b(?:to|into|onto)\b[^.?!\u2014\u2013-]{0,16}\b"
+                    + _CN_KEY + _CN_END + r"|"
+                    r"\btime (?:for|to)\b[^.?!\u2014\u2013-]{0,16}\b" + _CN_KEY + _CN_END)
+_CODING_NOW = re.compile(_CODING_NOW_CORE, re.IGNORECASE)
 
 
 _OUTLINE_STRUCTURE = re.compile(r"\bround\b|\binterview\b|\bhow (?:this|the|it) (?:will )?(?:go|run|work)\b|\bhow the next part\b", re.IGNORECASE)
@@ -196,6 +209,7 @@ _PRESENT_CLAIM = re.compile(
     r"\b(?:the|that|this) (?:problem|question) on (?:your|the) screen\b|"
     r"\bhere(?:'s| is) your (?:first|second|third|next) (?:question|problem)\b|"
     r"\bgive it a (?:read|look)\b|"
+    r"\bi(?:'m| am) (?:just )?(?:putting|pulling|bringing|adding|sending|showing)\b[^.?!]{0,30}\b(?:up|(?:on|onto|to) (?:your|the) screen)\b|"      # "I'm putting one on your screen now"
     r"\b(?:your|an?) (?:approach|solution|plan) (?:to|for) the (?:problem|question)\b(?!\s+of\b)", re.IGNORECASE)
 _FUTURE_WORD = r"(?:will|won'?t|going to|gonna|later|shortly|soon|eventually|once|after that|when we)\b|'ll\b"
 _FUTURE_BEFORE = re.compile(rf"(?:{_FUTURE_WORD})(?:[^,;.?!\u2014]*)$", re.IGNORECASE)      # a future word governing the claim: same clause, before it
@@ -258,7 +272,7 @@ def announces_problem(text: str) -> bool:
 
 
 _LEAVES = re.compile(
-    r"\bmove (?:on|us on)\b|\bmoving on\b|\b(?:putting|put|pulling|pull|bringing|bring)\b[^.?!]{0,16}\bup\b|\blet'?s do one more\b|\bsecond (?:problem|one|question)\b|\bwe(?:'ll| will) do (?:one|another)\b|\banother (?:problem|one|question)\b|\bone more (?:problem|question|one)\b|\btry one more\b|\bnext (?:problem|question|one|part)\b|\bswitch (?:gears|to)\b|"
+    r"\bmove (?:on|us on)\b|\bmoving on\b|\b(?:putting|put|pulling|pull|bringing|bring)\b[^.?!]{0,16}\bup\b|\blet'?s do one more\b|\bsecond (?:design )?(?:problem|one|question)\b|\bwe(?:'ll| will) do (?:one|another)\b|\banother (?:design )?(?:problem|one|question)\b|\bone more (?:design )?(?:problem|question|one)\b|\btry one more\b|\bnext (?:design )?(?:problem|question|one|part)\b|\bswitch (?:gears|to)\b|"
     r"\bwe(?:'ll| will) leave it there\b|\bleave it there\b|\blet'?s (?:leave|park|wrap|stop)\b|\bwell done on this one\b|\bthat'?s (?:all|enough) (?:on|for) this\b|"
     r"\bout of time\b|\bwe(?:'re| are) (?:done|good) (?:on|with) this\b|"
     r"\bwraps? up\b|\bwrapped up\b|\bwe(?:'re| are) done with (?:that|this|the)\b|\bdone with (?:that|this|the) (?:coding|problem|one|part)\b|"
@@ -1095,8 +1109,143 @@ def asks_format_check(text: str) -> bool:
 TOOL_LEAK = re.compile(r"\blog[ _]?turn(?:\b|arg ?key|condition)|\barg ?key\b|\bcondition=|\bset[ _]aside(?: why)?=|\baction=|\bwhy=", re.IGNORECASE)
 
 
+# A tool call or a tool result written out as text (03bc5a6f seq 38 and 44: '@@Calling tool: reveal "ok": true, "kind": "constraints"' and
+# '"name": "reveal", "arguments": "kind": "input output"' were spoken because only log_turn's argument cues were known). The call itself came
+# as a real tool call in the same turn; the text is never speech. Shapes: a calling marker, a tool-call tag, a JSON key with a value, a
+# `"name": ...`/`"arguments": ...` pair, a result echo (`"ok": true`), a tool name with an underscore, or a known tool name called like a function.
+_TOOL_TEXT_MARKER = re.compile(r"@@\s*call|\bcalling tool\b|\btool[ _]?calls?\s*[:=\[{]|<\|?\s*/?\s*tool|<\s*/?\s*(?:function_?calls?|invoke)\b|\bfunction[ _]call\s*[:=]", re.IGNORECASE)
+_JSON_PAIR = re.compile(r"[\"'][A-Za-z_][A-Za-z_ ]{0,30}[\"']\s*:\s*(?:[\"'{\[]|true\b|false\b|null\b|-?\d)", re.IGNORECASE)
+# Only these JSON shapes are a tool cue (audit 2026-12-10: any `"x": 5` in a sentence about a dictionary was taken for one, and `_tool_text` then
+# dropped every later sentence of the turn): a name/arguments pair naming a real tool, an "arguments" key, or a result echo (2+ pairs with "ok").
+_NAME_PAIR = re.compile(r"[\"']name[\"']\s*:\s*[\"']([A-Za-z_]+)[\"']", re.IGNORECASE)
+_ARGUMENTS_KEY = re.compile(r"[\"']arguments[\"']\s*:", re.IGNORECASE)
+_OK_PAIR = re.compile(r"[\"']ok[\"']\s*:", re.IGNORECASE)
+_UNDERSCORE_TOOL = re.compile(r"\b(?:show_problem|add_section|highlight_statement|code_comment|code_insert|code_highlight|look_at_board|give_hint|next_item|go_to|"
+                              r"skip_goal|open_thread|close_thread|flag_conduct)\b", re.IGNORECASE)
+_PLAIN_TOOL_CALL = re.compile(r"\b(?:reveal|draw)\(")
+_BARE_TOOL_NAMES = ("reveal", "draw")      # plain words: only a call shape counts (see tools.TOOL_NAMES for the whole list)
+
+
+def text_tool_call_cue(text: str) -> str | None:
+    """The cue that shows `text` is a tool call or a tool result written as text, or None. Only real tool cues: the calling marker, a tool name with an
+    underscore, `reveal(`/`draw(`, a `"name": "<known tool>"` pair, an `"arguments":` key, or a result echo (`"ok":` with 2+ key/value pairs). Ordinary
+    speech about a dictionary or JSON (`"x": 5`, `"id": 12`, `"a": [1,2]`) is none of these (audit 2026-12-10)."""
+    from app.interviewer.tools import TOOL_NAMES        # lazy: tools imports this module
+    t = text or ""
+    for rx in (_TOOL_TEXT_MARKER, _UNDERSCORE_TOOL, _PLAIN_TOOL_CALL, _ARGUMENTS_KEY):
+        if (m := rx.search(t)) is not None:
+            return m.group(0)
+    for m in _NAME_PAIR.finditer(t):
+        if m.group(1) in TOOL_NAMES:
+            return m.group(0)
+    if (m := _OK_PAIR.search(t)) is not None and len(_JSON_PAIR.findall(t)) >= 2:
+        return m.group(0)
+    return None
+
+
 def leaks_tool_call(text: str) -> bool:
-    return bool(TOOL_LEAK.search(text or ""))
+    return bool(TOOL_LEAK.search(text or "")) or text_tool_call_cue(text) is not None
+
+
+_RESULT_KEYS = frozenset({"ok", "already", "already present", "already_present", "error", "message_id", "label", "now", "image", "deferred", "order"})
+
+
+def parse_text_tool_call(text: str, names: Collection[str]) -> tuple[str, dict] | None:
+    """The tool a text names and the arguments it gives, when both can be read reliably (`reveal(kind="constraints")`, `"name": "reveal", "arguments":
+    {"kind": "constraints"}`, '@@Calling tool: reveal "kind": "constraints"'), else None. `names` is the set of tools that exist. The arguments are the
+    quoted key/value pairs (never the result keys of an echo) or a JSON object; the caller validates them against the tool's schema."""
+    import json
+    t = text or ""
+    m = re.search(r"[\"']name[\"']\s*:\s*[\"']([A-Za-z_]+)[\"']", t)
+    name = m.group(1) if m and m.group(1) in names else None
+    if name is None:
+        found = [(x.start(), x.group(1)) for x in re.finditer(r"\b([a-z_]+)\b(?=\s*(?:\(|[\"{:]|\s+[\"']))", t) if x.group(1) in names]
+        name = found[0][1] if found else None
+    if name is None:
+        return None
+    args: dict = {}
+    obj = re.search(r"[\"']arguments[\"']\s*:\s*(\{.*\})", t, re.DOTALL) or re.search(r"\b" + name + r"\s*\(\s*(\{.*\})\s*\)", t, re.DOTALL)
+    if obj is not None:
+        try:
+            parsed = json.loads(obj.group(1))
+            args = parsed if isinstance(parsed, dict) else {}
+        except json.JSONDecodeError:
+            args = {}
+    if not args:
+        bare = re.sub(r"[\"']name[\"']\s*:\s*[\"'][A-Za-z_]+[\"']|[\"']arguments[\"']\s*:", " ", t)
+        bare = re.sub(r"[\"'](?:" + "|".join(sorted(_RESULT_KEYS, key=len, reverse=True)) + r")[\"']\s*:\s*(?:\"[^\"]*\"|true|false|null|-?\d+)", " ", bare)
+        for k, v in re.findall(r"[\"']?([A-Za-z_]+)[\"']?\s*[:=]\s*(\"[^\"]*\"|'[^']*'|true|false|null|-?\d+)", bare):
+            args[k] = (v[1:-1] if v[:1] in "\"'" else (True if v == "true" else False if v == "false" else None if v == "null" else int(v)))
+    return name, args
+
+
+# The interviewer announcing the end of the round or the interview. Only right when the conductor ordered an ending or the round is in its
+# closing (03bc5a6f seq 133: "I'm going to end the interview here because of that remark. Thank you for your time." with no end order; the round
+# went on). Conduct endings come from the conduct ledger and are said as the fixed line, never in the talker's own words.
+# The round, interview or session must be NAMED (or the line is a true farewell, see _FAREWELL): "I'll stop you there for a second", "Let's stop there
+# for this problem", "You can stop here and run it" and "I'll end my question there" ended nothing (audit 2026-12-10: the old pattern took a bare
+# "here/there/now" as the object, and WRAPS_UP's "stop here" matched any speaker).
+_ROUND_NOUN = r"(?:interview|round|session|conversation|call|mock)"
+_ENDS_NOW = re.compile(
+    r"\b(?:i(?:'m| am)(?: going| about| gonna)? to|i(?:'ll| will)|i have to|i(?:'ve| have) decided to|let'?s|we(?:'ll| will| are|'re)(?: going to)?) "
+    r"(?:end|stop|terminate|conclude|cut)(?:ing)? (?:(?:the|this|our|it)\s+)?" + _ROUND_NOUN + r"\b|"
+    r"\b(?:i(?:'m| am)|we(?:'re| are)) (?:ending|stopping|concluding|terminating) (?:(?:the|this|our)\s+)?" + _ROUND_NOUN + r"\b|"
+    r"\bend(?:ing)? (?:the|this|our) " + _ROUND_NOUN + r"\b|"
+    r"\b(?:this|the|our) " + _ROUND_NOUN + r" (?:is|has been) (?:over|ended|terminated|concluded|finished)\b|"
+    r"\bstop the " + _ROUND_NOUN + r" here\b|"
+    r"\b(?:i(?:'ll| will)|we(?:'ll| will)) end (?:it|things) here\b|"
+    r"\b(?:that'?s|that is) all (?:for|from me for) today\b|\bwe'?ll close (?:here|now)\b|\bwrap up here\b", re.IGNORECASE)
+
+
+_WRAPS_UP_ROUND = re.compile(r"\bwrap(?:ping)? (?:it |this |things )?up\b[^.?!]{0,25}\b(?:here|today|the (?:interview|round|session|conversation|call)|our (?:time|conversation|session))\b", re.IGNORECASE)
+
+
+def announces_end(text: str) -> bool:
+    """The sentence says the round or interview is ending or being ended, or takes leave in a true farewell form ("thank you for your time today",
+    "take care."). Not mid-round speech that happens to share words ("I'll stop you there", "Take care of the null case", "thanks for your time on that
+    explanation": audit 2026-12-10)."""
+    t = text or ""
+    return bool(_ENDS_NOW.search(t) or _WRAPS_UP_ROUND.search(t) or has_leave_taking(t))
+
+
+# A sentence promising later parts of the round: a future word and a part the plan may not have (their projects, fundamentals or an area of them).
+# 03bc5a6f seq 10 ("after the problem or two, I'll ask you about your Relay project, then a few quick fundamentals on databases and Java") named
+# parts a 30-minute plan does not have: gives_outline missed it (no "round" word) and the outline check only runs when the plan promises something.
+_FUTURE_PROMISE = re.compile(r"\b(?:then|after (?:that|the|this|it|we|you)|afterwards|later|next|finally|followed by|we(?:'ll| will)|i(?:'ll| will)|going to|before we (?:finish|close|end|wrap))\b", re.IGNORECASE)
+_PROJECTS_WORD = re.compile(r"\b(?:your|their)\b[^.?!]{0,30}\bprojects?\b|\bprojects? (?:you(?:'ve| have)|of yours)\b|\byour projects\b", re.IGNORECASE)
+_FUNDAMENTALS_WORD = re.compile(r"\bfundamentals?\b", re.IGNORECASE)
+# A LATER part needs part wording (audit 2026-12-10: "Now we'll look at the fundamentals of hashing in your solution." was blocked as outline_mismatch): a
+# "later" marker (a bare "we'll" is not one) and a fundamentals that is not about the solution on screen.
+_LATER_MARK = re.compile(r"\b(?:then|after (?:that|the|this|it|we|you)|afterwards|later|finally|followed by|at the end|before we (?:finish|close|end|wrap))\b", re.IGNORECASE)
+_ABOUT_THE_SOLUTION = re.compile(r"\bfundamentals?\b[^.?!]{0,40}\b(?:your|this|the|that) (?:solution|code|approach|implementation|answer|function|loop)\b", re.IGNORECASE)
+
+
+def promised_parts(text: str) -> set[str]:
+    """The later parts of the round a sentence promises: "projects", "fundamentals" (the word, or an area it names, or both). Empty when the sentence
+    has no future marker (a question about their project now promises nothing)."""
+    t = text or ""
+    if not _FUTURE_PROMISE.search(t):
+        return set()
+    parts: set[str] = set()
+    if _PROJECTS_WORD.search(t):
+        parts.add("projects")
+    if _LATER_MARK.search(t) and not _ABOUT_THE_SOLUTION.search(t) and (
+            _FUNDAMENTALS_WORD.search(t) or (outline_areas(_LANGUAGE_USE.sub(" ", t)) and re.search(r"\b(?:quick|few)\b|\bquestions? (?:on|about)\b", t, re.IGNORECASE))):
+        parts.add("fundamentals")
+    return parts
+
+
+_CODING_NOW_CLAUSE = re.compile(
+    r"(?:(?:okay|ok|alright|all right|so|now|right|well|then)\b[,.\s]*)*(?:" + _CODING_NOW_CORE + r")[^.?!\u2014\u2013]*?(?:[\u2014\u2013]\s*|[,;]\s+|(?=[.?!]|$))", re.IGNORECASE)
+
+
+def strip_coding_now(text: str) -> str:
+    """The sentence without its "let's get into the coding now" clause ("Okay, let's get into the coding now — here is your second question." ->
+    "Here is your second question."), or "" when nothing else is left. For a round already in its coding part (03bc5a6f seq 93)."""
+    rest = _CODING_NOW_CLAUSE.sub("", text or "", count=1).strip(" —–-,;.")
+    if not re.search(r"[A-Za-z0-9]", rest):
+        return ""
+    return rest[:1].upper() + rest[1:] + ("" if rest[-1] in ".?!" else ".")
 
 
 _PLANNED_LATER = re.compile(r"\bi(?:'d| had| would have)? (?:actually )?planned to ask (?:you )?that (?:later|after)\b|\bwas going to ask (?:you )?that later\b", re.IGNORECASE)

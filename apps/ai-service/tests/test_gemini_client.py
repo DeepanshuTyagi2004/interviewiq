@@ -141,7 +141,8 @@ def test_rejected_keys_are_quarantined_and_never_logged(caplog):
     assert not any(k in caplog.text or k in str(first) for k in KEYS)
 
 
-def test_router_tries_gemini_first_then_falls_back():
+def test_router_tries_gemini_first_then_falls_back(monkeypatch):
+    monkeypatch.setattr("app.llm.gemini_client._TRANSIENT_RETRY_SECONDS", 0.0)
     def router_settings():
         return _settings(gemini_api_keys=["synthetic-gem-a"], llm_api_keys=["synthetic-google"],
                          research_llm_deadline_seconds=30.0, research_groq_stage_seconds=5.0,
@@ -168,8 +169,9 @@ def test_router_tries_gemini_first_then_falls_back():
     calls, result = asyncio.run(run(200))
     assert calls == ["gemini"] and result.provider == "gemini"
     calls, result = asyncio.run(run(503))
-    assert calls == ["gemini", "google"] and result.provider == "google" and result.data == {"via": "google"}
-    assert result.attempts == 2
+    # a 503 gets the key's one transient retry before the free-tier chain answers
+    assert calls == ["gemini", "gemini", "google"] and result.provider == "google" and result.data == {"via": "google"}
+    assert result.attempts == 3
 
 
 def test_routing_identity_leads_with_gemini_only_when_configured():

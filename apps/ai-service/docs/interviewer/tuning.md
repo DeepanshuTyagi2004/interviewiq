@@ -1,0 +1,116 @@
+# Tuning
+
+Every setting that shapes live interviewer behaviour, from `app/config.py` (`Settings`). Defaults are the code defaults; `.env.example` shows the recommended local values. For what a change can break, read [footguns.md](footguns.md) first.
+
+## Where values live
+
+| Process | Reads | Change it with |
+| --- | --- | --- |
+| Local worker (`pnpm dev`, turbo task `dev:interviewer`) | `apps/ai-service/.env`, which overrides the code defaults | edit `.env`, restart the worker (it does not reload) |
+| Deployed worker (LiveKit Cloud, agent `interviewer`, id in `apps/ai-service/livekit.toml`) | LiveKit Cloud agent secrets | `lk agent update --secrets-file <file>` (see `scripts/deploy-worker.sh`; never set `LIVEKIT_*`, LiveKit injects them) |
+| Deployed HTTP service (Render, `render.yaml`) | Render environment | not read by the worker: a worker setting changed here does nothing to live rounds |
+
+Ask the owner for the deployed secrets before you reason about live behaviour: they may differ from the defaults below. The API's live switches (`LIVE_INTERVIEWER_AVAILABLE`, roles) are in `apps/api`, not here; the web has its own `NEXT_PUBLIC_ADDRESSED_CHECK`.
+
+## Turn-taking and interruptions
+
+| Setting | Default | What it does | When to change | Risk |
+| --- | --- | --- | --- | --- |
+| `INTERVIEWER_TURN_DETECTOR` | `true` | LiveKit's turn detector scores whether the candidate has finished. Off: no detector, a flat 1.0 s wait. | Only if the detector cannot load on a host. | Off makes every reply wait 1.0 s and cuts thinking-aloud speech more. |
+| `INTERVIEWER_TURN_DETECTOR_VERSION` | `""` (library: v1-mini locally in a production worker, cloud v1 on LiveKit Cloud or in dev mode) | Picks the detector model. | To pin one model across environments. | v1 needs LiveKit inference. |
+| `INTERVIEWER_EOT_UNLIKELY_THRESHOLD` | `0.3` | A detector score under it reads the turn as unfinished and waits the long ceiling (`agent.ENDPOINTING_MAX_DELAY_S`, 3 s, a code constant). 0 = the server default (0.56 seen). | Short finished replies wait 3 s (raise less) or mid-thought pauses get answered (raise). | One number for every language. |
+| `INTERVIEWER_ENDPOINTING_MIN_DELAY_SECONDS` | `0.5` | The short wait after a "finished" turn, in conversation parts (greeting, small talk, intro, questions). | Replies feel slow in conversation, or cut-ins return in conversation. | Lower cuts the candidate off; higher feels sluggish. |
+| `INTERVIEWER_ENDPOINTING_PROBLEM_DELAY_SECONDS` | `1.5` | The same wait while a problem is current; switched live by `InterviewRun._sync_endpointing`. `0` = no switch (the setting above throughout). | Cut-ins while thinking aloud on a problem (raise), or replies to direct questions on a problem feel slow (lower). | Unconfirmed live as of 2026-12-10. |
+| `INTERVIEWER_INTERRUPTION_MODE` | `adaptive` | How the voice treats the candidate speaking over it: `adaptive` lets "hmm"/"okay" pass; `vad` stops on any voice; `auto` leaves it to the library (plain voice activity in a production worker). | Only after a live comparison. | `adaptive` needs LiveKit inference credentials and falls back to voice activity without them (check the worker log). Unconfirmed live. |
+
+Code constants beside these: `agent.ENDPOINTING_MAX_DELAY_S` (3.0 s, the long wait); endpointing mode is `fixed` on purpose (see [footguns.md](footguns.md#dynamic-endpointing-learns-thinking-pauses)).
+
+## Speech-to-text
+
+| Setting | Default | What it does | When to change | Risk |
+| --- | --- | --- | --- | --- |
+| `INTERVIEWER_STT_PROVIDER` | `sarvam` | `sarvam` (saaras realtime) or `deepgram` (nova-3). | Deepgram is the way back if Sarvam fails. | Each provider needs its key (`missing_live_settings`). |
+| `SARVAM_STT_MODE` | `codemix` | Sarvam's output mode: `transcribe`, `translate`, `verbatim`, `translit`, `codemix`. `codemix` keeps English words in English inside Hindi speech. | The transcript script is wrong for candidates. | Unconfirmed live: check which script the transcript comes out in. |
+| `SARVAM_STT_LANGUAGE` | `en-IN` | The stream's language (BCP-47), or `auto` for Sarvam's identification. | Candidates mostly speak another language. | `auto` changes the language the turn detector looks its threshold up by. `auto` is untested; every round so far ran `en-IN`. |
+| `SARVAM_STT_STREAM_TYPE` | `balanced` | Sarvam latency profile: `fast`, `balanced`, `simulated`. | Latency against accuracy. | `fast` ends turns sooner and may split speech. |
+| `SARVAM_STT_MIN_SILENCE_MS` | unset (Sarvam's default) | The silence that ends a turn on Sarvam's server-side voice detection. | Turns end mid-thought at the provider before our endpointing sees them. | Adds to the endpointing wait. |
+| `INTERVIEWER_STT_KEYTERMS` | `true` | Names and terms from the resume, company and names sent as recognition hints (`keyterms.stt_keyterms`). | A provider rejects them. | Off: names are misheard more. |
+
+## Voice
+
+| Setting | Default | What it does | When to change | Risk |
+| --- | --- | --- | --- | --- |
+| `INTERVIEWER_TTS_PROVIDER` | `sarvam` | `sarvam` (Bulbul) or `deepgram` (Aura). | Provider outage or a voice decision. | A missing `SARVAM_API_KEY` keeps the worker from starting. |
+| `SARVAM_TTS_MODEL` | `bulbul:v4-flash` | Sarvam voice model. | Owner's voice decision. | Latency. |
+| `SARVAM_TTS_VOICE` / `SARVAM_FEMALE_TTS_VOICE` | `shubh_enhi_ads` / `roopa_en_conversational` | Male and female interviewer voices on Sarvam. | Owner's voice decision. | None beyond taste. |
+| `SARVAM_TTS_MIN_BUFFER_SIZE` | `30` (Sarvam's lowest) | Characters Sarvam waits for before it starts speaking. | First audio too slow (it is already the lowest). | Higher delays first audio. |
+| `INTERVIEWER_TTS_VOICE` / `INTERVIEWER_FEMALE_TTS_VOICE` | `aura-2-orpheus-en` / `aura-2-athena-en` | Deepgram voices. | Only with `deepgram`. | None. |
+| `DEEPGRAM_MIP_OPT_OUT` | `true` | Opts candidates' speech out of Deepgram's model-improvement programme. | Never without the owner (personal data). | Privacy. |
+
+## Models and timeouts
+
+| Setting | Default | What it does | When to change | Risk |
+| --- | --- | --- | --- | --- |
+| `INTERVIEWER_TALKER_MODEL` | `deepseek/deepseek-v4.1-flash-1017` | The speaking model (OpenRouter). | Only after a measured comparison ([change-checklist.md](change-checklist.md#changing-a-model-talker-director-fallback-checks)). | Tool use, narration and latency change with the model. |
+| `INTERVIEWER_TALKER_REASONING` | `none` | Reasoning effort on the speaking path; `none` turns it off. | Rarely: reasoning adds latency. | Some models refuse to run with reasoning off. |
+| `INTERVIEWER_TALKER_TEMPERATURE` | `0.7` | Sampling for the talker. | Two interviewers sound the same (raise) or it rambles (lower). | Guard hit rate changes. |
+| `INTERVIEWER_DIRECTOR_MODEL` | `deepseek/deepseek-v4.1-flash-1017` | The director model. | Brief quality or latency. | Latency over ~20 s makes briefs stale (`director_overrun`). |
+| `INTERVIEWER_DIRECTOR_REASONING` | `low` (**changed 2026-12-10**; was `medium`) | Director reasoning effort. Read by the director only. | Brief quality drops: set `medium` to restore the old behaviour. | In 03bc5a6f 44 % of the director's completion tokens were reasoning (~2.4 s per brief). `low` is unmeasured live. |
+| `EVALUATION_REASONING` | `medium` | Reasoning effort of the post-round graders and synthesis (`app/evaluation/graders.py`), split off on 2026-12-10 so a director change never changes grading. | Owner's grading decision. | Changes scores: never move it with the director's setting. |
+| `INTERVIEWER_DIRECTOR_TEMPERATURE` | `0.2` | Sampling for the director. | Rarely. | Unstable plans. |
+| `INTERVIEWER_FALLBACK_MODEL` | `z-ai/glm-5.3-flash` | Raced against a slow talker and used by the director when its own fails; `""` turns it off. | Fallback outage. | GLM cannot turn reasoning off. |
+| `INTERVIEWER_FALLBACK_REASONING` | `minimal` | Fallback reasoning effort. | Rarely. | Latency. |
+| `INTERVIEWER_TALKER_TIMEOUT_SECONDS` | `3.0` | Time to the talker's first token before the fallback is raced. | Provider latency changes. | Lower races more often (cost). |
+| `INTERVIEWER_TALKER_DEADLINE_SECONDS` | `32.0` | How long a reply keeps trying, with fillers, before giving up. | Rarely. | Long dead air or early failure. |
+| `INTERVIEWER_DIRECTOR_TIMEOUT_SECONDS` | `15.0` (was 45) | One director call's timeout. | Director latency. | Too low fails good briefs over to the fallback. |
+| `INTERVIEWER_DIRECTOR_TOTAL_BUDGET_SECONDS` | `25.0` | Both director calls together: the fallback model runs only with at least 3 s of this left (`FailoverChat`). | Director latency. | Higher makes briefs later (stale after 2 candidate turns) and can bill the prompt twice. |
+| `INTERVIEWER_STICKY_ROUTING` | `true` | Sends OpenRouter's `session_id` (one key per role) and keeps the first upstream provider that answers for the rest of the round (`OpenRouterChat._routing_now`: `order: [it]`, fallbacks allowed), so the prompt cache is hit. | Never off without a reason. | Off loses the cache (cost, latency). Unverified live: whether OpenRouter accepts the provider name the response reports as an `order` entry. |
+| `INTERVIEWER_TALKER_PROVIDER_ORDER` | `""` | Hard pin of OpenRouter providers for the talker. | A provider is slow or broken. | Setting it disables OpenRouter's sticky routing and the learned provider. |
+| `INTERVIEWER_DIRECTOR_PROVIDER_ORDER` | `""` | The same pin for the director. | The director's cache rate stays low because briefs move between providers. | As above. |
+| `INTERVIEWER_WARM_UP` | `true` | A 1-token request when the interviewer joins and when the candidate enters, so the greeting skips the cold call; also one director warm-up of its stable prefix (`InterviewRun.warm_director`, about 13k prompt tokens). | Never, unless cost forbids. | Off: a slow first greeting and a cold first brief (03bc5a6f: 27.9 s). |
+
+Cost of the director, for comparison after a change: in round 03bc5a6f (audit reading of the live record; the fixture has no usage) the director was about $0.125 of about $0.145 of LLM spend, over 55 briefs with 53 % of prompt tokens cached. The 2026-12-10 changes (stable prefix, sticky provider, `low` reasoning, fewer runs, windowed code) are estimated at about $0.04 for a comparable round: an estimate, not measured live. After the next live round read each brief's `usage` in `live_briefs`: the target is 80 %+ cached prompt tokens per brief and one constant `usage.provider`.
+
+## Behaviour switches
+
+| Setting | Default | What it does | When to change | Risk |
+| --- | --- | --- | --- | --- |
+| `ADDRESSED_CHECK` | `on` | Whether the candidate was talking to the interviewer: `off` (no check), `shadow` (record only), `on` (act: silence for thinking aloud, one check-in when unclear). | To debug a check-in or silence problem (`shadow`). | `off` answers every mutter. |
+
+## Worker host
+
+| Setting | Default | What it does | When to change | Risk |
+| --- | --- | --- | --- | --- |
+| `INTERVIEWER_AGENT_NAME` | `interviewer` | The name the worker registers under. The API dispatches to its own setting `LIVEKIT_AGENT_NAME` (`apps/api/src/config.ts`, default `interviewer`); the two must match. | A local stack: set `interviewer-dev` here and `LIVEKIT_AGENT_NAME=interviewer-dev` in `apps/api/.env` (owner action, not yet done). | Local and deployed workers with the same name share jobs ([footguns.md](footguns.md#two-workers-named-interviewer)). A mismatch: no worker takes the round. |
+| `INTERVIEWER_STOP_WHEN_DOWN` | `""` (`pnpm dev` sets local ports) | The worker stops when these servers stay unreachable, but never while a round is active (`lifecycle.round_active`); it stops once the round ends. | Dev only. | Set in production, the worker stops itself. |
+| `INTERVIEWER_IDLE_PROCESSES` / `INTERVIEWER_LOAD_THRESHOLD` | unset (LiveKit defaults) | Worker sizing for small hosts. | Memory pressure on a small host. | Too few idle processes slow the first join. |
+
+## Code constants (not settings)
+
+Changing these is a code change with tests. Those marked *product* are owner decisions.
+
+| Constant | Value | File |
+| --- | --- | --- |
+| `MIN_THINK_S`, `MIN_THINK_FRACTION` (*product*) | 480 s, 0.6 | `conductor.py` |
+| `MIN_SECOND_PROBLEM_S`, `CHANGE_CAP`, `REFUSAL_CEILING` (*product*) | 480 s, 1, 3 | `conductor.py` |
+| `REPEAT_LIMIT_PROBLEM`, `REPEAT_LIMIT_TALK` | 2, 3 | `conductor.py` |
+| `LINE_READING_S`, `LINE_OWED_MAX_S` | 15 s, 30 s | `conductor.py` |
+| `PROCESS_AGAIN_WINDOW_S` | 300 s | `conductor.py` |
+| `WAIT_ORDER` threshold `WORKING_S`, `EVIDENCE_MIN_WORDS` | 6 s, 6 words | `conductor.py` |
+| `HINT_OFFER_QUIET_S`, `HINT_OFFER_OPEN_S`, `HINT_OFFER_SILENCE_S` | 8 s, 90 s, 20 s (from when the offer was spoken) | `conductor.py` |
+| `ANSWER_GRACE_S` | 10 s | `conductor.py` |
+| `Rules.silence_coding_s` (first check-in while coding) | 60 s (since commit 9647a8a; was 120) | `conductor.py` |
+| `MIN_GAP_S`, `WORKSPACE_GAP_S`, `STALE_RUN_S` | 12 s, 25 s, 60 s | `director.py` |
+| `CODE_CHANGE_LINES`, `CODE_CHANGE_CHARS` | 3, 120 | `director.py` |
+| `BACKOFF_AFTER`, `BACKOFF_BASE_S`, `BACKOFF_CAP_S` | 2, 30 s, 240 s | `director.py` |
+| `TRANSCRIPT_CAP`, `TRANSCRIPT_CHUNK` | 120, 40 turns | `prompts.py` |
+| `STALE_BRIEF_TURNS` | 2 | `run.py` |
+| `ADDRESSED_EARLY_TIMEOUT_S` | 1.2 s | `run.py` |
+| `VOICE_TROUBLE_DEBOUNCE_S`, `STT_DEAD_AFTER_S`, `PLAYOUT_WAIT_S`, `APPEND_RETRY_S` | 10 s, 45 s, 8 s, 0.5 s | `run.py` |
+| `SMALL_CHECK_FAILURES`, `SMALL_CHECK_BACKOFF_S` | 2, 45 s | `run.py` |
+| `OWED_SILENT_RETRIES` | 2 | `run.py` |
+| `CODE_MAX_LINES`, `CODE_MAX_CHARS` | 300, 12 000 | `run.py` |
+| `HISTORY_TRIM_AT`, `HISTORY_DROP` | 30, 10 messages | `run.py` |
+| `FailoverChat.MIN_FALLBACK_S` | 3 s | `llm.py` |
+| `ENDPOINTING_MAX_DELAY_S` | 3.0 s | `agent.py` |
+| Check thresholds (`CUT_INS_MAX`, `BRIEFS_PER_MINUTE_MAX`, `BRIEF_LATENCY_MAX_MS`, `SAME_QUESTION_ASKS`, `CANDIDATE_ASK_GRACE`) | 4, 8, 20 000 ms, 3, 2 | `tracecheck.py` |

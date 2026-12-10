@@ -25,6 +25,10 @@ HABITS = {"acks": ["Right.", "Sure.", "Got it.", "Fair enough.", "Okay."], "back
 WARNING_AND_ENDING_GROUPS = ("violation", "final_warning", "away_overstay", "proctor_end", "conduct_warning", "abuse_end", "conduct_end")
 
 
+# Pools deliberately wider than 3-6 (addressed-to-interviewer pools, decided 2026-10-19; the welcome back after an away warning, owner 2026-10-20).
+WIDE_POOLS = {"addressed:checkin": 24, "addressed:nudge": 16, "addressed:reading": 12, "away:back": 8}
+
+
 def _group(key: str) -> str:
     return key.split("@")[0].split(":")[0]
 
@@ -36,6 +40,8 @@ def test_every_pool_has_the_right_number_of_wordings_and_no_duplicates():
         assert len(set(pool)) == len(pool), key
         if _group(key) in WARNING_AND_ENDING_GROUPS:
             assert 2 <= len(pool) <= 3, key                         # warnings and endings: few, and the same firmness
+        elif key in WIDE_POOLS:
+            assert 3 <= len(pool) <= WIDE_POOLS[key], key           # said many times in a round: a wide pool so a repeat reads fresh
         else:
             assert 3 <= len(pool) <= 6, key
 
@@ -470,8 +476,8 @@ def test_the_links_between_parts_are_pools_with_todays_wording_first_and_each_se
     from app.interviewer.plan import BRIDGES, STYLE_BRIDGES, bridge_for
 
     assert all(3 <= len(p) <= 4 for p in BRIDGE_POOLS.values())
-    assert all(BRIDGES[k] == p[0] for k, p in BRIDGE_POOLS.items() if ":" not in k)
-    assert all(STYLE_BRIDGES[tuple(k.split(":"))] == p[0] for k, p in BRIDGE_POOLS.items() if ":" in k)
+    assert all(BRIDGES[k] == p[0] for k, p in BRIDGE_POOLS.items() if ":" not in k and "@" not in k)         # "@pack" keys are a round type's own pool
+    assert all(STYLE_BRIDGES[tuple(k.split(":"))] == p[0] for k, p in BRIDGE_POOLS.items() if ":" in k and "@" not in k)
     old = blueprint()
     assert bridge_for("problem", "", old) == BRIDGES["problem"] == bridge_for("problem") and bridge_for("nothing") is None
     seen = {}
@@ -646,7 +652,9 @@ def test_every_wording_of_a_pool_agrees_with_the_first_under_the_matchers_that_r
             continue
         # "Yes, I'm here." is today's wording and opens with "Yes", which counts as a verdict opener; the other wordings of the two check replies
         # open differently on purpose (the picker keeps openers apart), so only the verdict classes may differ there.
-        skip = {"verdict", "ack"} if key in ("presence", "line_check") else set()
+        skip = {"verdict", "ack"} if key in ("presence", "line_check", "away:back") else set()
+        if key in ("addressed:nudge", "addressed:reading", "away:back"):
+            skip = skip | {"addresses"}   # "go ahead", "carry on" and "keep going" hand the turn back as much as a question does (closing._ASKS); "take your time" does not
         base = {n: f(pool[0]) for n, f in judges.items() if n not in skip}
         for v in pool[1:]:
             assert {n: f(v) for n, f in judges.items() if n not in skip} == base, (key, v)

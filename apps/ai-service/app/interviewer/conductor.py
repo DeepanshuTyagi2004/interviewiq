@@ -12,20 +12,21 @@ from typing import Any, Callable, Literal, Sequence
 
 from app.blueprint.vocabulary import family, is_culture_slot
 from app.rounds.compose import pack_for, rules_of
-from app.interviewer.closing import addresses_the_candidate, asks_for_other_example, asks_to_change_problem, asks_for_introduction, asks_planned, asks_planned_stems, gives_outline, matches_probe, outline_areas, pulls_back, says_dont_know
+from app.interviewer.addressed import is_hindi_self_talk
+from app.interviewer.closing import asks_about_a_property, is_acknowledgement, addresses_the_candidate, asks_for_other_example, asks_to_change_problem, asks_for_introduction, asks_planned, asks_planned_stems, gives_outline, matches_probe, outline_areas, pulls_back, says_dont_know
 from app.interviewer.lines import LINES, SCREEN_WARNING_KEYS, matches_any, pack_key, picker_for, realism_of
 from app.interviewer.plan import (MIN_TURNS, PROTECTED_PHASES, Item, bridge_for, build_items, deep_dive_questions, mentions,
                                   min_exchanges_before_coding, opening_hint, part_nouns, problem_intro, problem_put_up, problem_swap_put_up,
                                   promise_questions, promise_words, promised, promises_of, reserve_slots, slot_by_id, with_outline_text)
 from app.interviewer.plan import CODING_DONE
-from app.interviewer.predicates import written_code
+from app.interviewer.predicates import echo_stems, restates, written_code
 
 PHASE_ABOUT = {"greeting": "the hello", "small_talk": "a little chat", "framing": "how the round will run", "candidate_intro": "about them",
                "deep_dive": "their projects in depth", "candidate_questions": "their questions for you", "wrap_up": "the closing"}
 
 OrderKind = Literal["converge", "move_on", "wrap_up_now", "nudge", "mention_violation", "final_warning",
                     "conduct_warning", "closing", "open_item", "end", "keep_problem", "decline_request", "reveal_request", "explain_request", "problem_line",
-                    "hint_request", "hold", "drop_question", "skip_notice", "resay"]
+                    "hint_request", "hold", "drop_question", "skip_notice", "resay", "answer_question"]
 
 # Orders the talker must act on at once; every other order waits for a pause so the interviewer never speaks twice in a row.
 URGENT_ORDERS = frozenset({"mention_violation", "final_warning", "conduct_warning", "wrap_up_now", "closing", "open_item", "end", "problem_line", "resay"})
@@ -93,6 +94,96 @@ CHANGE_CAP = 1
 # Said when they ask again and the next problem follows: it takes up their second request, after "stay with this one" a turn earlier.
 DROP_QUESTION_ORDER = ("You have asked this same question several times. Stop asking that question, in any wording, and stay on the part you are on: "
                        "respond to what the candidate said, let them keep working, and do not move on, wrap up or leave the problem because of it.")
+# On a problem the same ask is not made a third time (03bc5a6f seq 115-127: "what does one call return" four times to a candidate who had moved on to two
+# pointers): after TWO asks of one thing the next order builds on what they said or offers a hint; on a talking part the third ask is dropped as before.
+REPEAT_LIMIT_PROBLEM = 2
+REPEAT_LIMIT_TALK = 3
+BUILD_ON_ORDER = ("You have asked this same question twice and it has not landed. Do NOT ask it a third time, in any wording. Take what the candidate last said "
+                  "and build on it: if their idea is workable, follow it and ask about the next step of THEIR approach (never pull them back to an approach "
+                  "they left); if they are stuck, offer the next hint from the ladder instead. Do not move on, wrap up or leave the problem because of it.")
+# The candidate's own question about how the interview works or is marked (03bc5a6f seq 51, 59, 61: asked three times, answered with a reveal and a refusal).
+PROCESS_QUESTION = re.compile(
+    r"\b(?:how|when|what|where|in what|which)\b[^.?!]{0,60}\b(?:interview|round|session)\b[^.?!]{0,40}\b(?:end|ends|ending|finish\w*|over|mark\w*|scor\w*|judg\w*|grad\w*|"
+    r"evaluat\w*|assess\w*|decid\w*|work|works|structured|go|goes|run|runs|look at|measure\w*)\b"
+    r"|\b(?:what|which)\b[^.?!]{0,40}\b(?:mark|marks|judg\w+|assess\w*|evaluat\w*|scor\w+)\b[^.?!]{0,40}\b(?:interview|round|me|my)\b"
+    r"|\bhow (?:am i|will i be|are you) (?:be )?(?:being )?(?:judged|marked|scored|graded|evaluated|assessed)\b"
+    # "How are you judging my answer?", "How is my code being evaluated?" (audit 2026-12-10); "how does this approach work?" stays out (no judging word).
+    r"|\bhow (?:are you|is (?:my|the) (?:answer|code|solution|work|approach|response|performance)|am i)\b[^.?!]{0,20}\b(?:judg\w+|evaluat\w+|assess\w+|grad\w+|scor\w+|mark\w+|measur\w+)\b"
+    r"|\bwhat (?:are|is) you(?:'re| are)? (?:looking at|looking for|checking|assessing|evaluating|watching for)\b[^.?!]{0,30}\b(?:in|during) (?:this|the) (?:round|interview|session)\b", re.IGNORECASE)
+PROCESS_AGAIN = re.compile(r"\b(?:answer (?:my|the) question|didn'?t answer|did not answer|not answering|you (?:didn'?t|did not) (?:answer|reply))\b", re.IGNORECASE)
+PROCESS_AGAIN_WINDOW_S = 300.0
+PROCESS_ANSWER_ORDER = ("The candidate asked you how this interview works or how it is judged. They asked it of you, so answer it first, honestly, in one or two short "
+                        "sentences and in general terms: this is a mock interview, you watch how they think, talk it through and code it, and they get written feedback "
+                        "afterwards. Never state a length, a score, a pass mark or a topic, and never hand them the solution. Do not call reveal for this: they did "
+                        "not ask for the problem's constraints. Then bring them back to the problem in a few words.")
+# ---- Asks per goal, not per wording (audit 2026-12-10, 03bc5a6f turns 78-91: every interviewer turn ended with a new wording of the same demand, "tell me your
+# approach before code" for ~5 minutes). On a problem the streak counts asks since the candidate last gave NEW EVIDENCE (substantive words that are not a question,
+# an acknowledgement, a "don't know" or Hindi muttering; or any change in their code), whatever the wording. These are heuristics: a miss only means an extra
+# build-on order, which is harmless to a candidate who is answering.
+EVIDENCE_MIN_WORDS = 6
+WORKING_S = 6.0               # a candidate who typed or spoke this recently is working: a third question would talk over them
+WAIT_ORDER = ("DRAFT. You have asked this twice and they have not answered or written anything new, and they are working right now. Do NOT ask a third "
+              "question, in any wording. Either say nothing (reply <silent>) or give one short acknowledgement of a few words, and let them work.")
+_QUESTION_START = re.compile(r"^\W*(?:(?:so|and|okay|ok|um+|uh+|well)\b[,\s]*)*(?:what|how|why|does|do|is|are|can|could|should|will|would|which|where|when|am|may)\b", re.I)
+
+
+def gives_evidence(text: str) -> bool:
+    """The candidate's words move the problem on: at least EVIDENCE_MIN_WORDS words that are not a question, an acknowledgement, a "don't know" or romanised-Hindi
+    muttering (`addressed.is_hindi_self_talk`). Words only; their code is counted separately (`Conductor.on_code_change`)."""
+    t = (text or "").strip()
+    if len(re.findall(r"[A-Za-z']+", t)) < EVIDENCE_MIN_WORDS or is_acknowledgement(t) or says_dont_know(t) or is_hindi_self_talk(t):
+        return False
+    return not (t.rstrip().endswith("?") or _QUESTION_START.match(t))
+
+
+# ---- The candidate's questions beyond how the interview works (audit 2026-12-10: "are duplicates possible?", "can nums be empty?", "what is the maximum length of
+# nums?", "can you repeat that?", "can you see what I've written?", "are you there?", "I am great, how are you?" all went unrouted). One `answer_question` order,
+# one sub-kind each, with its own instruction. A classifier of sentences by cue words: precedence is the order below, and a miss is answered like any turn.
+PRESENCE_ASK = re.compile(r"\b(?:are you (?:still |even )?(?:there|here|with me|listening)|can you (?:still )?hear me|you there)\b|\bhello+\s*\?", re.I)
+REPEAT_ASK = re.compile(
+    r"\b(?:can|could|would) you (?:please )?(?:repeat|say (?:that|it) again|say that once more|rephrase|come again)\b|\b(?:repeat|say) (?:that|the question|it) (?:again|please|once more)\b|"
+    r"\bone more time\b|\bsay (?:that )?again\b|\b(?:i )?(?:didn'?t|did not|couldn'?t|could not) (?:hear|catch) (?:that|you|what you)\b|\bwhat (?:was|did you say)\b", re.I)
+CHECK_CODE_ASK = re.compile(
+    r"\b(?:can|could|do) you (?:see|check|look at|review|read|view)\b[^.?!]{0,30}\b(?:code|screen|editor|solution|what (?:i|i've|i have)|this|it|my)\b|"
+    r"\b(?:did|do) you (?:see|get) (?:what|my|the)\b|\b(?:check|look at) (?:my|this|the) (?:code|solution|approach|answer)\b|"
+    r"\bis (?:this|that|my (?:code|solution|approach|answer)|it) (?:correct|right|ok|okay|good|fine|working)\s*\?", re.I)
+PLEASANTRY = re.compile(
+    r"\bhow (?:are|r) (?:you|u)(?: doing| today| going)?(?=\s*[?.!,]|\s*$)|\bhow(?:'s| is) it going\b|\bhow about you\b|\band you\s*\?|\b(?:good|nice) to (?:meet|see) you\b", re.I)
+CLARIFY_ASK = re.compile(
+    r"\bwhat(?:'s| is| are)(?: the)? (?:max(?:imum)?|min(?:imum)?|largest|smallest|upper|lower|possible|range)\b|"
+    r"\bhow (?:many|big|large|long|small)\b[^.?!]{0,40}\b(?:nums|array|input|string|list|elements?|values?|numbers?|characters?|digits?|items?|rows|nodes|edges)\b|"
+    r"\b(?:are|is|can|could|will|do|does|may|might)\b[^.?!]{0,30}\b(?:duplicates?|negatives?|empty|sorted|unsorted|repeat\w*|unique|distinct|overlap\w*|zero|null|positive|"
+    r"integers?|decimals?|floats?|valid|guaranteed|possible)\b", re.I)
+ANSWER_ORDERS: dict[str, str] = {
+    "clarify_problem": ("DRAFT. The candidate asked a question about the problem's input. Answer it first, in one short sentence, from the problem statement and its "
+                        "constraints only: say what the statement says (for example that duplicates can appear, or that the array is never empty), and only if it says it. "
+                        "A size or numeric limit is not said aloud: tell them the limits are on their screen (if they are not up, say you can put them up). If the statement "
+                        "does not settle it, say so and let them state their assumption. Never give an answer-key fact, a complexity, an approach or a hint, and do not "
+                        "call reveal for this. Then stop: no question."),
+    "repeat": ("DRAFT. The candidate asked you to say that again. Say your last question again in fewer words, as a person would, without adding a hint or any new "
+               "detail. If your last turn was not a question, say its point again in one short sentence."),
+    "check_code": ("DRAFT. The candidate asked whether you can see what they wrote. Say yes, you can see their code, and name the line or part they are on now (from "
+                   "the live state) in a few words, without saying whether it is correct, whether it works or what to change. If there is no code yet, say you can see "
+                   "the editor and it is still empty. Then let them carry on."),
+    "presence": ("DRAFT. The candidate asked whether you are still there. Say a short yes (for example \"Yes, I'm here.\"), and if they were in the middle of "
+                 "something tell them to go on. No question."),
+    "pleasantry": ("DRAFT. The candidate greeted you or asked how you are. Answer in one short reciprocal phrase (for example \"Doing well, thanks.\"), then carry on "
+                   "with what you were doing in the same breath: do not restart the round and do not introduce yourself again."),
+}
+ANSWER_GRACE_S = 10.0           # an answer_question order whose turn said nothing by now is ordered once more (never a second time)
+# A proactive hint offer (audit 2026-12-10, 03bc5a6f: confused for 7 minutes, no hint came; hints were given only on request). DRAFT order text: the interviewer
+# OFFERS ("want a pointer?"), the hint itself comes only if they say yes (`accepts_hint_offer` -> `on_hint_request`).
+HINT_OFFER_ORDER = ("DRAFT. You have asked them twice and they have not answered or written anything new, and they have had a fair stretch on this problem. Offer a "
+                    "hint, do not force it: in one short sentence ask whether they would like a pointer (for example \"Want a pointer?\"). Do not call give_hint this turn "
+                    "and do not say what the hint is. If they say yes, the next hint is given then.")
+HINT_OFFER_QUIET_S = 8.0        # the offer waits for this much quiet from both sides (never over their typing or a half-finished answer)
+HINT_OFFER_OPEN_S = 90.0        # a "yes" this long after the offer was ordered still takes it
+HINT_OFFER_SILENCE_S = 20.0     # an offer nobody answered this long after it was SPOKEN lapses: give_hint is back on the menu (an explicit request or a late "yes" still works)
+_OFFER_YES = re.compile(r"^\W*(?:(?:yes|yeah|yep|yup|sure|okay|ok|please|go ahead|why not|definitely|absolutely)\b|(?:that|it) would (?:help|be great)|i(?:'d| would) like (?:that|one|a (?:hint|pointer))|"
+                        r"give me (?:one|a (?:hint|pointer))|a (?:hint|pointer) (?:would|please))", re.I)
+_OFFER_NO = re.compile(r"^\W*(?:no\b|nope|nah|not (?:yet|now)|i(?:'m| am) (?:good|fine|ok|okay)|let me (?:try|think)|give me (?:a (?:minute|moment|sec))|i(?:'ll| will) try)", re.I)
+LINE_READING_S = 15.0        # after the put-up line is said the candidate is reading: no check-in or nudge (03bc5a6f seq 12 asked "step in or keep going?" before the line)
+LINE_OWED_MAX_S = 30.0       # a put-up line owed for longer than this is no longer waited for
 GIVE_UP_LINE = LINES["give_up"][0]       # one wording of a pool (lines.py): the run says a random one, with no repeat in the round
 # Said when the second ask ends the coding part: no blame; the run says it, moves the plan on, and the interviewer opens the next part. Only the
 # acknowledgement: the part's own opening says "That wraps up the coding part." (a live round said both back to back, bf82d318 turns 24-25;
@@ -274,6 +365,8 @@ class Order:
     ask_for: str = ""            # the promise this order tells the interviewer to ask about: the turn that takes it and asks a question covers it
     bridge: str | None = None    # an open_item that puts a problem up: the one sentence that moves to it, said by the run just before the put-up line
     opens_aloud: str = ""        # an open_item that asks a question aloud (nothing goes on the screen): the item it opens, counted as opened once the turn is spoken
+    consumed_at: float | None = None   # when a turn took it (audit 2026-12-10: an answer_question taken by a turn that then said nothing is ordered once more)
+    tries: int = 0               # how many times such an order was handed back for a second go
 
 
 @dataclass
@@ -314,6 +407,11 @@ _SCREEN_LEAVE = re.compile(r"\b(?:tab|tabs|window|windows|app|apps|screen|switch
 
 REACT_FIRST = ("First react to what they just said in one short sentence of your own, a natural reaction to its content, never a bare \"okay then\" or "
                "\"alright\", no praise and never a summary of their words. ")
+
+
+# Attributes holding a moment on the conductor's clock that the checkpoint keeps as ages (`Conductor.checkpoint`, "ages"). Add a new moment here AND set it in
+# __init__; the guard test (tests/interviewer/test_conductor.py::test_every_conductor_attribute_is_checkpointed_or_listed_as_ephemeral) fails when one is in neither.
+AGE_FIELDS = ("line_owed_at", "line_said_at", "process_asked_at", "reveal_asked_at", "last_code_at", "last_candidate_at")
 
 
 class Conductor:
@@ -368,17 +466,35 @@ class Conductor:
         self.plan_changes: list[dict[str, Any]] = []
         self.last_activity = 0.0
         self.nudged_at = 0.0
+        self.line_owed_at: float | None = None       # the put-up line of the problem just shown is owed from this moment (see `line_hold`)
+        self.line_said_at: float | None = None
+        self.process_asked_at: float | None = None   # the candidate's last question about how the interview works (see `process_question`)
+        self.reveal_asked_at: float | None = None    # the candidate's last ask for constraints / format / an explanation (a `reveal` is for that only)
         self.last_candidate_at = float("-inf")   # when the candidate last finished speaking
         self.nudges_in_a_row = 0                 # silence check-ins since they last spoke: each waits twice as long as the one before
         self.candidate_speaking = False
         self.agent_speaking = False
         self._ask_log: list[dict[str, Any]] = []   # the asks counted since the last reset (turn, part, question), so an unplayed one can be taken back
+        # The questions asked on each PROBLEM, whatever the candidate said in between: item -> [{"ask", "intent", "asks": [turn, ...]}]. The count of a question is
+        # NOT reset by evidence about something else (03bc5a6f seq 115-127: "what does one call return" four times while the candidate moved on to a sliding window);
+        # only evidence that addresses that question resets it (`_evidence_addresses`), a tool move clears the problem's record (`reset_asks`).
+        self.ask_record: dict[str, list[dict[str, Any]]] = {}
         self.ask_streak = 0       # consecutive interviewer questions on one part that asked the same thing
         self.last_ask = ""        # the interviewer's last question while it stays unanswered (the part and tool moves clear it)
         self.ask_item = ""        # the part that question was asked in
         self.ask_intent = ""      # what that question was after, when it is one of the plan's own asks: "intro" or "probe-N"
         self.reply_owed = False   # the candidate spoke and the interviewer has not answered yet (set by the run)
+        self.owed_text = ""       # what they said last (set with every candidate turn): the run's own `unanswered` comes back from it after a restore
+        # New evidence (see `gives_evidence`): `evidence_rev` counts the candidate's substantive words and code changes on a problem; each counted ask keeps the value it
+        # was made at (`ask_rev`) and the candidate-turn count (`ask_cand`), so the streak resets only when something new arrived in between.
+        self.evidence_rev = 0
+        self.ask_rev = 0
+        self.ask_cand = 0
+        self.last_code_at = float("-inf")           # their code last changed (a snapshot that differs): with last_candidate_at, whether they are working now
+        self.offered_hints: set[str] = set()        # "item:step" of every hint step offered (proactively, or by answering a request): one offer per ladder step
+        self.hint_offer: dict[str, Any] | None = None   # the open offer {item, step, at}: a "yes" within HINT_OFFER_OPEN_S asks for that hint
         self.agent_spoke_at = float("-inf")
+        self._agent_started_at = float("-inf")      # when the interviewer last began speaking: an offer counts as spoken when a turn that began after it was taken ends
         self.signals: dict[str, str] = {}     # the director's latest read of each problem: strong / adequate / struggling
         self.no_more_problems = False         # a later problem was skipped (the candidate struggled, or the round is out of time)
         self.outline_said = False             # the interviewer has already told them how the round will run (not repeated at the framing)
@@ -630,6 +746,7 @@ class Conductor:
                                                      "you once the screen has changed, so never say it yourself. If you just said you would talk "
                                                      f"about something else, say you have a {words['problem']} for them first.", now)
                     order.bridge = bridge
+                    self.line_owed_at, self.line_said_at = now, None
             elif item.phase == "framing" and self.outline_said:
                 # The framing already happened (and they agreed): its exchange is had, so the introduction this order asks for can
                 # move the plan on. A live round asked for it while next_item was refused ("0 of 1 exchanges").
@@ -1107,6 +1224,9 @@ class Conductor:
     def consume(self, orders: list[Order]) -> None:
         for order in orders:
             order.consumed = True
+            order.consumed_at = self.clock()
+            if order.kind == "problem_line":
+                self.line_said_at = self.clock()              # they are reading it now: no check-in for LINE_READING_S
             if order.opens_aloud:
                 self.opened_aloud.add(order.opens_aloud)      # a question asked aloud is opened once its turn was spoken (the equivalent of a shown problem)
 
@@ -1125,7 +1245,13 @@ class Conductor:
             self._record_dropped(o.kind, "they spoke", "auto", now)
         self.current().turns += 1
         self.candidate_turns += 1
+        self.owed_text = text
         self.note_answer(text)
+        self._answer_hint_offer(text)
+        if self.current().kind == "slot" and gives_evidence(text):
+            self.evidence_rev += 1
+            self._drop_hint_offer_order("they answered")
+            self._evidence_addresses(text)
         if not keeps_hold:
             self.hold_until = 0.0                # they spoke: the moment they asked for is over ("Hello?" alone is not that)
         self.last_activity = self.clock()
@@ -1141,6 +1267,15 @@ class Conductor:
         """A tool move (or a new part) is progress: the count of repeated questions starts again."""
         self.ask_streak, self.last_ask, self.ask_item, self.ask_intent = 0, "", "", ""
         self._ask_log = []
+        self.ask_record.pop(self.current().item_id, None)
+
+    def _evidence_addresses(self, text: str) -> None:
+        """Their words answer a question of this problem's record when they use its content (five-letter stems: "returns" answers "what does one call return"); that question's
+        count starts again. Evidence about anything else leaves every count where it is."""
+        stems = echo_stems(text)
+        for rec in self.ask_record.get(self.current().item_id, []):
+            if rec["asks"] and stems & echo_stems(rec["ask"]):
+                rec["asks"] = []
 
     def note_interviewer_line(self, text: str, turn: int | None = None) -> None:
         """What the interviewer just said. A question that asks again what an earlier one on the same part asked is a repeat, even
@@ -1155,19 +1290,65 @@ class Conductor:
             return
         item_id = self.current().item_id
         probes = [str(p.get("prompt") or "") for p in (self.blueprint.get("personalization") or {}).get("resume_probes") or []]
-        entry = {"turn": turn, "item": item_id, "ask": ask, "text": text, "intent": ask_intent(text, probes)}
+        entry = {"turn": turn, "item": item_id, "ask": ask, "text": text, "intent": ask_intent(text, probes), "rev": self.evidence_rev, "cand": self.candidate_turns}
         self._ask_log = [*getattr(self, "_ask_log", []), entry][-12:]
         self._count_ask(entry)
+        self._record_ask(entry)
         self._maybe_drop_question()
 
+    def _matching_record(self, item_id: str, ask: str, text: str, intent: str) -> dict[str, Any] | None:
+        """The question of this problem's record that `ask` asks again (the shared `asks_again` rule: most of its content words, or a pull-back), or None."""
+        return next((r for r in self.ask_record.get(item_id, []) if asks_again(ask, text, r["ask"], intent, r["intent"]) or restates(ask, r["ask"])), None)
+
+    def _record_ask(self, e: dict[str, Any]) -> None:
+        idx = self._find(e["item"])
+        if idx is None or self.items[idx].kind != "slot":
+            return                                            # a talking part has no evidence to reset by: it keeps the streak rule
+        rec = self._matching_record(e["item"], e["ask"], e["text"], e["intent"])
+        if rec is None:
+            self.ask_record.setdefault(e["item"], []).append({"ask": e["ask"], "intent": e["intent"], "asks": [e["turn"]]})
+            del self.ask_record[e["item"]][:-8]
+        else:
+            rec["asks"].append(e["turn"])
+            rec["ask"], rec["intent"] = e["ask"], e["intent"]       # the latest wording: a drift of the question stays one question
+
+    def held_ask(self, text: str) -> str:
+        """The question of this problem, already asked `repeat_limit()` times and not answered, that the interviewer's `text` ends on again ("" when it is not a repeat).
+        The talker guard holds that ask (rule `question_loop`) and the turn's order is the build-on order. A candidate's own request to hear it again is not a repeat."""
+        ask = last_question(text)
+        item = self.current()
+        if ask is None or item.kind != "slot" or REPEAT_ASK.search(self.owed_text or ""):
+            return ""
+        probes = [str(p.get("prompt") or "") for p in (self.blueprint.get("personalization") or {}).get("resume_probes") or []]
+        rec = self._matching_record(item.item_id, ask, text, ask_intent(text, probes))
+        return rec["ask"] if rec is not None and len(rec["asks"]) >= self.repeat_limit() else ""
+
+    def _record_at_limit(self) -> bool:
+        return any(len(r["asks"]) >= self.repeat_limit() for r in self.ask_record.get(self.current().item_id, []))
+
     def _count_ask(self, e: dict[str, Any]) -> None:
-        again = e["item"] == self.ask_item and asks_again(e["ask"], e["text"], self.last_ask, e["intent"], self.ask_intent)
+        """One more ask on the part. On a problem the goal counts, not the wording (audit 2026-12-10, 03bc5a6f turns 78-91): new evidence since the last ask resets
+        the streak even when the wording is the same; with none, a candidate turn in between (a reply that answered nothing) makes the next ask the same demand
+        again however it is worded. With no candidate turn at all in between (a silence) the old wording rule decides. A talking part keeps the wording rule."""
+        same_item = e["item"] == self.ask_item
+        idx = self._find(e["item"])
+        if same_item and idx is not None and self.items[idx].kind == "slot":
+            evidence = e.get("rev", 0) != self.ask_rev
+            replied = e.get("cand", 0) > self.ask_cand
+            again = not evidence and (replied or asks_again(e["ask"], e["text"], self.last_ask, e["intent"], self.ask_intent))
+        else:
+            again = same_item and asks_again(e["ask"], e["text"], self.last_ask, e["intent"], self.ask_intent)
         self.ask_streak = self.ask_streak + 1 if again else 1
         self.last_ask, self.ask_item, self.ask_intent = e["ask"], e["item"], e["intent"]
+        self.ask_rev, self.ask_cand = e.get("rev", 0), e.get("cand", 0)
+
+    def repeat_limit(self) -> int:
+        """Asks of one thing after which the next ask is refused: two on a problem (03bc5a6f seq 115-127), three on a talking part."""
+        return REPEAT_LIMIT_PROBLEM if self.current().kind == "slot" else REPEAT_LIMIT_TALK
 
     def _maybe_drop_question(self) -> None:
-        if self.ask_streak >= 3 and not any(o.kind == "drop_question" for o in self.pending_orders()):
-            self._order("drop_question", DROP_QUESTION_ORDER, self.clock())
+        if (self.ask_streak >= self.repeat_limit() or self._record_at_limit()) and not any(o.kind == "drop_question" for o in self.pending_orders()):
+            self._order("drop_question", BUILD_ON_ORDER if self.current().kind == "slot" else DROP_QUESTION_ORDER, self.clock())
 
     def forget_ask(self, turn: int) -> None:
         """The candidate never heard this turn (never played, or cut off before its question): its ask does not count. The streak is
@@ -1176,10 +1357,14 @@ class Conductor:
         if not any(e["turn"] == turn for e in log):
             return
         self._ask_log = [e for e in log if e["turn"] != turn]
+        for recs in self.ask_record.values():
+            for rec in recs:
+                rec["asks"] = [t for t in rec["asks"] if t != turn]
         self.ask_streak, self.last_ask, self.ask_item, self.ask_intent = 0, "", "", ""
+        self.ask_rev = self.ask_cand = 0
         for e in self._ask_log:
             self._count_ask(e)
-        if self.ask_streak < 3:
+        if self.ask_streak < self.repeat_limit() and not self._record_at_limit():
             for o in self.pending_orders():
                 if o.kind == "drop_question":
                     o.consumed = True
@@ -1223,8 +1408,21 @@ class Conductor:
 
     def set_agent_speaking(self, speaking: bool) -> None:
         self.agent_speaking = speaking
-        if not speaking:
+        if speaking:
+            self._agent_started_at = self.clock()
+        else:
             self.last_activity = self.agent_spoke_at = self.clock()
+            self._note_offer_spoken()
+
+    def _note_offer_spoken(self) -> None:
+        """A hint offer counts as SPOKEN when the voice finishes a turn that began after the order for it was taken (never when it was only ordered): the silence
+        window of `HINT_OFFER_SILENCE_S` runs from here."""
+        offer = self.hint_offer
+        if offer is None or offer.get("spoken_at") is not None:
+            return
+        order = next((o for o in self.orders if o.kind == "hint_request" and o.about == "offer" and o.consumed), None)
+        if order is not None and order.consumed_at is not None and self._agent_started_at >= order.consumed_at:
+            offer["spoken_at"] = self.clock()
 
     def quiet_for_s(self) -> float:
         """Seconds since the interviewer last stopped speaking."""
@@ -1249,9 +1447,24 @@ class Conductor:
     def speakable_orders(self) -> list[Order]:
         """The pending orders the talker may act on now: during a hold only the hold breakers; the rest wait."""
         pending = self.pending_orders()
+        self._refresh_ask_orders(pending)
         if self.away_paused():
             return [o for o in pending if o.kind in AWAY_SPEAKABLE]       # the interview is paused: only the away warnings and the ending
         return [o for o in pending if o.kind in HOLD_BREAKERS] if self.held() else pending
+
+    def working_now(self) -> bool:
+        """The candidate is speaking, or spoke or typed within WORKING_S: a question now would talk over their work."""
+        now = self.clock()
+        return self.candidate_speaking or now - max(self.last_candidate_at, self.last_code_at) < WORKING_S
+
+    def _refresh_ask_orders(self, pending: list[Order]) -> None:
+        """The structural cap (audit 2026-12-10, 03bc5a6f turns 78-91): the build-on order on a problem becomes "say nothing or acknowledge" while the candidate is working,
+        so two unanswered questions never lead to a third over their typing or talking. Re-decided each time the talker is about to read it."""
+        if self.current().kind != "slot":
+            return
+        for o in pending:
+            if o.kind == "drop_question" and o.text in (BUILD_ON_ORDER, WAIT_ORDER):
+                o.text = WAIT_ORDER if self.working_now() else BUILD_ON_ORDER
 
     def away_paused(self) -> bool:
         """The candidate is away from the screen: nothing moves the interview on until they are back (the plan, the timers, the director)."""
@@ -1403,6 +1616,13 @@ class Conductor:
             return False, f"the {self.words_for(item)['problem']} has just gone up: give them time to read it and start; do not move on"
         if self._is_coding_problem(item) and not item.coded and self.performance(item) != "struggled":
             return False, f"they have not written any code for this {self.words_for(item)['problem']} yet: ask them to write it before moving on"
+        # ONE think floor for every path (03bc5a6f seq 93: a coded problem was left at 447 s of a 540 s floor, the director's move_on passed because
+        # typed code skipped the only floor check, which sat behind `not item.coded`). Typing code is not a reason to leave early: only a gave-up,
+        # time-up, pending wrap-up (all above) or a working solution (the director reads it strong) frees the problem before the floor.
+        if not self.had_think_time(item) and self.signals.get(item.item_id) != "strong":
+            left = int(self.think_floor_s(item) - elapsed)
+            return False, (f"the candidate has had only {int(elapsed)} s on this {self.words_for(item)['problem']} and gets {int(self.think_floor_s(item))} s "
+                           f"before it can be left ({left} s to go): keep working with them on it; do not move on")
         return True, ""
 
     def _is_coding_problem(self, item: Item) -> bool:
@@ -1679,12 +1899,18 @@ class Conductor:
         cur = self.current()
         return cur.kind == "slot" and not self.ended and not self.no_more_problems and self.gave_up(cur) and self._change_possible()
 
-    def on_reveal_request(self, kind: str, property_question: bool = False) -> Order:
+    def on_reveal_request(self, kind: str, property_question: bool = False, on_screen: bool = False) -> Order:
         """The candidate asked for the problem's constraints or input/output format: they go on the screen, they are not read out. A yes/no
         question about a property (positive, empty, sorted, duplicates) they asked in the same breath is answered in words first."""
         answer = ("They also asked a yes/no question about a property of the input (positive, empty, sorted, duplicates): answer it first "
                   "in words, from the problem only (for example \"Yes, all positive, and zero can't appear.\"), then the short line. "
                   if property_question else "")
+        if on_screen:
+            # DRAFT (audit 2026-12-10): the tool gate drops `reveal` when the card already shows this kind, so the order must not tell the talker to call it.
+            return self._order("reveal_request", f"The candidate asked for the {self.words_for(self.current())['problem']}'s {kind}, and they are already on their screen. "
+                                                 f"Do NOT call reveal. {answer}Say in one short line that they are already up on their screen (for example \"They're "
+                                                 "already on your screen.\"). Never say numeric limits aloud. Then stop: no question.", self.clock())
+        self.reveal_asked_at = self.clock()
         return self._order("reveal_request", f"The candidate asked for the {self.words_for(self.current())['problem']}'s {kind}. Call reveal with kind={kind}. {answer}Say a short "
                                              "line such as \"Let me pull those up for you.\" Never say numeric limits aloud: they read them on "
                                              "their screen. Then stop: no question.", self.clock())
@@ -1710,6 +1936,7 @@ class Conductor:
         """The candidate asked for a hint: the next step of the ladder is given now, whatever the director's last brief suggested."""
         cur = self.current()
         mode = self.hints_for(cur)
+        self.hint_offer = None                  # a request (or a "yes" to an offer) answers any open offer
         if mode == "none":
             # An assessment gives no hint (round packs): the pack's own decline, and the ladder stays where it is.
             how = (pack_for(self.round_type).policy_overrides.get("ask_hint") or ("decline", "I can't give hints here; give it your best go."))[1]
@@ -1723,8 +1950,9 @@ class Conductor:
             return self._order("hint_request", "The candidate asked for a hint. Do not call give_hint. Narrow what kind of example fits (a project, a team "
                                                "task, something from an internship or college), as a question, without suggesting what to say. One or two "
                                                "short sentences, then stop.", self.clock())
-        steps = sorted(int(h.get("step") or 0) for h in (slot_by_id(self.blueprint, cur.slot_id) or {}).get("hint_ladder", []))
-        nxt = next((s for s in steps if s > cur.hint_step), None)
+        nxt = self.next_hint_step(cur)
+        if nxt is not None:
+            self.offered_hints.add(f"{cur.item_id}:{nxt}")     # asked for: that ladder step needs no offer of its own
         if nxt is None:
             text = ("The candidate asked for a hint and every hint step has been given. Say kindly, in one or two short sentences, that you "
                     "would like them to try with what they have, and suggest they start with the part they are surest of. No new hint.")
@@ -1734,6 +1962,81 @@ class Conductor:
                     "do not tell them to write the code.")
         return self._order("hint_request", text, self.clock())
 
+    def next_hint_step(self, item: Item) -> int | None:
+        """The next step of the item's hint ladder, or None when it has none or every step was given."""
+        steps = sorted(int(h.get("step") or 0) for h in (slot_by_id(self.blueprint, item.slot_id) or {}).get("hint_ladder", []))
+        return next((n for n in steps if n > item.hint_step), None)
+
+    def _drop_hint_offer_order(self, why: str) -> None:
+        """A hint offer still waiting to be said is moot once they answer or write something."""
+        waiting = [o for o in self.pending_orders() if o.kind == "hint_request" and o.about == "offer"]
+        for o in waiting:
+            o.consumed = True
+            self._record_dropped(o.kind, why, "conductor", self.clock())
+        if waiting:
+            self.hint_offer = None
+
+    def maybe_offer_hint(self, item: Item, now: float) -> Order | None:
+        """The proactive hint (audit 2026-12-10, 03bc5a6f: confused for 7 minutes and no hint came). On a problem with a hint ladder, once the think floor has passed
+        and the interviewer's last two asks of one thing got no new evidence (no answer, no new code), the interviewer OFFERS the next ladder step, never forces it.
+        Never before the floor, never while they type or speak or in the first seconds of a pause, once per ladder step, and not past the ladder's end. The offer
+        stands in for the build-on order, which would only repeat the same ask."""
+        if item.kind != "slot" or item.status != "active" or self.gave_up(item) or self.hints_for(item) != "ladder" or not self.had_think_time(item):
+            return None
+        nxt = self.next_hint_step(item)
+        if nxt is None or f"{item.item_id}:{nxt}" in self.offered_hints:
+            return None
+        if self.ask_item != item.item_id or self.ask_streak < self.repeat_limit() or self.evidence_rev != self.ask_rev:
+            return None
+        if any(o.kind in ("hint_request", "move_on", "wrap_up_now") for o in self.pending_orders()):
+            return None
+        if self.working_now() or now - max(self.last_candidate_at, self.last_code_at, self.agent_spoke_at) < HINT_OFFER_QUIET_S:
+            return None
+        self.offered_hints.add(f"{item.item_id}:{nxt}")
+        self.hint_offer = {"item": item.item_id, "step": nxt, "at": now}
+        for o in self.pending_orders():
+            if o.kind == "drop_question":
+                o.consumed = True
+                self._record_dropped(o.kind, "superseded by a hint offer", "conductor", now)
+        order = self._order("hint_request", HINT_OFFER_ORDER, now)
+        order.about = "offer"
+        return order
+
+    def hint_offer_open(self) -> bool:
+        """A hint offer is out on this problem and not yet taken up, declined or stale: the hint itself waits for their "yes" (the tool menu and `give_hint` hold
+        it back meanwhile, so the model cannot give the hint in the same turn as the offer or in the next one on its own; round-2 review b)."""
+        offer = self.hint_offer
+        return (offer is not None and offer["item"] == self.current().item_id and self.clock() - offer["at"] <= HINT_OFFER_OPEN_S
+                and not self._hint_offer_lapsed(offer))
+
+    def _hint_offer_lapsed(self, offer: dict[str, Any]) -> bool:
+        """The offer was SPOKEN and got no word back for HINT_OFFER_SILENCE_S (03bc5a6f: an unanswered offer held every hint back for 90 s): it no longer holds the hint
+        off the menu. Time before it was spoken never counts, so an offer that was only ordered stays open (up to HINT_OFFER_OPEN_S): the model cannot give the hint in
+        the same turn. A late "yes" (`accepts_hint_offer`, up to HINT_OFFER_OPEN_S) still takes it."""
+        spoken = offer.get("spoken_at")
+        return spoken is not None and self.clock() - spoken > HINT_OFFER_SILENCE_S
+
+    def _answer_hint_offer(self, text: str) -> None:
+        """A candidate turn after a SPOKEN offer: a "yes" leaves it for `accepts_hint_offer`; a "no" or any other reply closes it (their step stays offered: it is not
+        offered again, and a hint stays available on request)."""
+        offer = self.hint_offer
+        if offer is not None and offer.get("spoken_at") is not None and not _OFFER_YES.match(text or ""):
+            self.hint_offer = None
+
+    def accepts_hint_offer(self, text: str) -> bool:
+        """Their words take up an open hint offer ("yes", "sure, please"): the offer was said, is on this problem and is not older than HINT_OFFER_OPEN_S. A "no"
+        or "let me try" closes it."""
+        offer = self.hint_offer
+        if offer is None:
+            return False
+        if offer["item"] != self.current().item_id or self.clock() - offer["at"] > HINT_OFFER_OPEN_S or not any(
+                o.kind == "hint_request" and o.about == "offer" and o.consumed for o in self.orders):
+            return False
+        if _OFFER_NO.match(text or ""):
+            self.hint_offer = None
+            return False
+        return bool(_OFFER_YES.match(text or ""))
+
     def put_up_line(self, number: int, take: bool = False) -> str:
         """The put-up wording for problem `number`: the one an order already gave the interviewer (so every place that names it names the same), else the
         one the run would pick next (peeked, unless `take`)."""
@@ -1742,11 +2045,76 @@ class Conductor:
 
     def add_problem_line(self, number: int) -> Order:
         """The screen has changed: the one line that invites them to read the problem is said now, after a pause."""
+        tag = f"line:{number}"
+        pending = next((o for o in self.pending_orders() if o.kind == "problem_line" and o.about == tag), None)
+        if pending is not None:
+            return pending                                  # one line per problem (03bc5a6f seq 13 queued two)
         line = problem_intro(number, self.lines, pack_id=self._pack_id())
+        self.line_owed_at = None
         order = self._order("problem_line", f"The {self.words_for(self.current())['problem']} is on their screen now. Say only this line and nothing else: "
                                             f"\"{line}\"", self.clock())
         order.line = line                                   # the run says exactly this wording when the model does not
+        order.about = tag
         return order
+
+    def line_hold(self) -> bool:
+        """A check-in or nudge must wait: the current problem's put-up line is owed, pending, or was said so recently that they are still reading
+        (03bc5a6f seq 12: "Do you want me to step in there, or keep going?" came before the problem's own line at seq 13)."""
+        now = self.clock()
+        if any(o.kind == "problem_line" for o in self.pending_orders()):
+            return True
+        if self.line_owed_at is not None and now - self.line_owed_at < LINE_OWED_MAX_S:
+            return True
+        return self.line_said_at is not None and now - self.line_said_at < LINE_READING_S
+
+    def process_question(self, text: str) -> bool:
+        """Whether the candidate asks the interviewer how the interview works, ends or is judged (or asks again for an answer to that)."""
+        t = text or ""
+        if PROCESS_QUESTION.search(t) and ("?" in t or re.search(r"\b(?:how|what|when)\b", t, re.IGNORECASE)):
+            return True
+        return bool(PROCESS_AGAIN.search(t)) and self.process_asked_at is not None and self.clock() - self.process_asked_at < PROCESS_AGAIN_WINDOW_S
+
+    def candidate_question(self, text: str) -> str | None:
+        """The kind of a question the candidate asked the interviewer that is not a request the other routes handle: "process" (how the interview works or is judged),
+        "presence", "repeat", "check_code", "pleasantry" or "clarify_problem" (a property or size of the input); None for anything else. Precedence is that order."""
+        t = text or ""
+        if self.process_question(t):
+            return "process"
+        asks = "?" in t or bool(_QUESTION_START.match(t))
+        for kind, pattern in (("presence", PRESENCE_ASK), ("repeat", REPEAT_ASK), ("check_code", CHECK_CODE_ASK), ("pleasantry", PLEASANTRY)):
+            if pattern.search(t):
+                return kind
+        if asks and (CLARIFY_ASK.search(t) or asks_about_a_property(t)):
+            return "clarify_problem"
+        return None
+
+    def on_candidate_question(self, kind: str) -> Order:
+        """One answer_question order for any of the candidate's questions (audit 2026-12-10), worded by kind. A reply is owed, so the answer is not skipped as thinking
+        aloud; a turn that takes the order and says nothing gets it handed back once (`tick`)."""
+        if kind == "process":
+            return self.on_process_question()
+        self.reply_owed = True
+        pending = next((o for o in self.pending_orders() if o.kind == "answer_question" and o.about == kind), None)
+        if pending is not None:
+            return pending
+        order = self._order("answer_question", ANSWER_ORDERS[kind], self.clock())
+        order.about = kind
+        return order
+
+    def on_process_question(self) -> Order:
+        """A direct question about the interview itself: a short honest answer comes before the problem is returned to (03bc5a6f seq 51, 59, 61)."""
+        self.process_asked_at = self.clock()
+        self.reply_owed = True
+        pending = next((o for o in self.pending_orders() if o.kind == "answer_question" and o.about == "process"), None)
+        if pending is not None:
+            return pending
+        order = self._order("answer_question", PROCESS_ANSWER_ORDER, self.clock())
+        order.about = "process"
+        return order
+
+    def reveal_was_asked(self, window_s: float = 120.0) -> bool:
+        """The candidate asked for constraints, format or an explanation lately: the only time `reveal` is for the interviewer to call (03bc5a6f seq 52)."""
+        return self.reveal_asked_at is not None and self.clock() - self.reveal_asked_at <= window_s
 
     def on_edit_request(self) -> Order:
         """The candidate asked the interviewer to write something in their editor: not part of an interview."""
@@ -1763,9 +2131,12 @@ class Conductor:
     def on_code_change(self, text: str | None = None, language: str | None = None) -> None:
         """A code snapshot arrived. `coded` is set on the problem on screen when the text holds code that differs from what the editor held
         when the problem went up. (No text: a snapshot of unknown content counts.)"""
-        self.last_activity = self.clock()
+        self.last_activity = self.last_code_at = self.clock()
         self.triggers.add("workspace")
         item = self.current()
+        if item.kind == "slot" and item.status == "active" and (text is None or text != self.code_text):
+            self.evidence_rev += 1              # their code changed: new evidence for the ask streak (a snapshot of unknown content counts)
+            self._drop_hint_offer_order("they wrote")
         if item.kind == "slot" and item.status == "active" and (text is None or written_code(text, item.code_base)):
             item.coded = True
         if text is not None:
@@ -1890,7 +2261,7 @@ class Conductor:
         if away is None or self.ended:
             return []
         if now - away["started"] >= AWAY_CAP_S:
-            self.proctor.append({"kind": "away_cap", "weight": 0.0, "at": int(now * 1000), "seen_at": now})
+            self.proctor.append({"kind": "away_cap", "weight": 0.0, "at": now, "seen_at": now})
             self.triggers.add("proctor")
             self.away = None
             end = self._end("ended_by_interviewer", "The candidate stayed away from the screen for too long. Say plainly that you are "
@@ -1906,7 +2277,7 @@ class Conductor:
     def _overstay(self, now: float) -> Order | None:
         """Not back in time: one more full violation, up the same ladder, said in fixed words. Never merged into an earlier mention: it is a new
         thing the candidate did, not the same action seen twice."""
-        self.proctor.append({"kind": "away_overstay", "weight": 1.0, "at": int(now * 1000), "seen_at": now})
+        self.proctor.append({"kind": "away_overstay", "weight": 1.0, "at": now, "seen_at": now})
         self.triggers.add("proctor")
         mention = MENTION["away_overstay"]
         if (order := self._escalate("away_overstay", mention, now)) is not None:
@@ -2029,7 +2400,19 @@ class Conductor:
                     and not self.promises_hold(item) and not ("promise_drop" in fired and any(o.kind == "move_on" and not o.consumed for o in self.orders)):
                 fired.add("move_on")              # the director said nothing for a long while: the plan moves on itself
                 new.append(self.move_on_order(item, now))
-        if not self.candidate_speaking and not self.agent_speaking and not self.reply_owed and item.phase != "wrap_up" and not self.held():
+        for o in self.orders:
+            # An answer to a candidate's question that its turn did not give (it took the order and said nothing, 10 s ago): ordered once more, never a third time.
+            if (o.kind == "answer_question" and o.consumed and o.tries < 1 and o.consumed_at is not None and now - o.consumed_at >= ANSWER_GRACE_S
+                    and self.agent_spoke_at < o.consumed_at and not self.agent_speaking and not self.ended):
+                o.consumed, o.tries = False, o.tries + 1
+                self.reply_owed = True
+                new.append(o)
+        if not self.candidate_speaking and not self.agent_speaking and not self.reply_owed and item.phase != "wrap_up" and not self.held() and not self.line_hold():
+            offer = self.maybe_offer_hint(item, now)
+            if offer is not None:
+                new.append(offer)
+        offer_waiting = any(o.kind == "hint_request" and o.about == "offer" for o in self.pending_orders())     # the offer is the check-in: no nudge on top of it
+        if not self.candidate_speaking and not self.agent_speaking and not self.reply_owed and item.phase != "wrap_up" and not self.held() and not offer_waiting:
             coding = item.kind == "slot"
             n = self.nudges_in_a_row
             limit = (min(self.rules.silence_coding_max_s, self.rules.silence_coding_s * 1.5 ** n) if coding
@@ -2037,7 +2420,7 @@ class Conductor:
             # The moment they asked for ("give me a minute") is over and they have said nothing since: the interviewer checks in at once
             # (owner 2026-12-02), not after the usual silence. Their speaking ends the hold first (hold_until 0), so this fires only on silence.
             hold_over = bool(self.hold_until) and now >= self.hold_until
-            if self.hints_for(item) != "none" and (hold_over or now - max(self.last_activity, self.nudged_at) >= limit):
+            if self.hints_for(item) != "none" and not self.line_hold() and (hold_over or now - max(self.last_activity, self.nudged_at) >= limit):
                 # (an assessment's proctor stays silent: no check-in at all)
                 text = self._hold_over_text() if hold_over else self._silence_nudge_text(item, coding)
                 self.hold_until = 0.0
@@ -2073,6 +2456,11 @@ class Conductor:
                                           f"{self.pick_up_text(parent)}", now)
         # The director ends parts early too: only say the time is up when it is.
         up = item.max_seconds <= 0 or now - (item.started_at or now) >= item.max_seconds
+        signal = self.signals.get(item.item_id)
+        # The true reason rides in the order so the talker cannot claim "time is up" (03bc5a6f seq 93).
+        why = ("" if up else (" The reason is not the clock: the candidate has had a fair run at it and is stuck; do not blame the clock."
+                              if signal == "struggling" else
+                              " The reason is not the clock: the director judges it covered; do not blame the clock."))
         lead = "Time for this question is up" if up else "It is time to move on from this question"
         part_lead = "This part's time is up" if up else "It is time to move on from this part"
         text = (f"{lead}. Say something like 'seems like we have to move on', note where they got to, then link to the next part with a "
@@ -2083,7 +2471,7 @@ class Conductor:
         ahead_item = next((i for i in self.items[self.index + 1:] if i.status == "pending"), None)
         if item.kind == "slot" and ahead_item is not None and ahead_item.kind != "slot":
             text += f" Say plainly, in a sentence of its own, that {self._part_name(item)} is done."
-        return self._order("move_on", text, now)
+        return self._order("move_on", text + why, now)
 
     def wrap_up_now(self, now: float, reason: str) -> Order:
         """Close the round: everything before the wrap-up is ended or skipped and the wrap-up begins."""
@@ -2137,6 +2525,8 @@ class Conductor:
                 self.plan_changes.append({**change, "at": self.clock(), "position": self.position})
             else:
                 dropped.append({**change, "why": why})
+                if change.get("op") == "move_on":
+                    self._record_dropped("move_on", why, "conductor", self.clock())      # the director reads `set_aside` next run: the reason (e.g. offer a hint first) reaches it
         return {"stale": stale, "applied": applied, "dropped": dropped}
 
     def _apply_change(self, change: dict[str, Any]) -> tuple[bool, str]:
@@ -2152,6 +2542,14 @@ class Conductor:
             may_leave, why = self.may_leave_problem(cur)     # a brief sent as the problem went up must not end it unattempted
             if not may_leave:
                 return False, why
+            # A struggle-based move on (not time up, not a give-up, not a working solution) needs a hint offered first (03bc5a6f seq 93: none was).
+            # (Only while the ladder has a step left to offer and none was offered: a problem with no ladder, a ladder already given or a hint offered and
+            # declined is leavable after the floor, or this rule and the proactive offer together would leave it unleavable: audit 2026-12-10.)
+            if cur.kind == "slot" and not self.gave_up(cur) and self.hints_for(cur) == "ladder" and cur.hint_step < 1 \
+                    and self.next_hint_step(cur) is not None and not any(k.startswith(f"{cur.item_id}:") for k in self.offered_hints) \
+                    and self.signals.get(cur.item_id) != "strong" and "wrap_up_now" not in {o.kind for o in self.pending_orders()} \
+                    and not (cur.max_seconds > 0 and now - (cur.started_at or now) >= cur.max_seconds):
+                return False, "no hint has been offered on this problem yet: offer a hint (use the hint ladder) and see how they take it before moving on"
             may_advance, why = self.can_advance()    # an order the talker's next_item would refuse is never given (p18/strong_fresher seq 9)
             if not may_advance:
                 return False, why
@@ -2247,6 +2645,10 @@ class Conductor:
             "interviewer_note": next((o.text for o in self.orders if o.kind == "end"), ""),
         }
 
+    def _age(self, moment: float | None) -> float | None:
+        """Seconds since a moment on this conductor's clock; None for a moment that never happened."""
+        return None if moment is None or moment == float("-inf") else max(0.0, self.clock() - moment)
+
     def checkpoint(self) -> dict[str, Any]:
         return {
             "items": [asdict(i) for i in self.items], "index": self.index, "position": self.position,
@@ -2261,9 +2663,20 @@ class Conductor:
             "dropped": self.dropped, "move_on_not_before": self.move_on_not_before,
             "threads_opened": self.threads_opened, "flow_log": self.flow_log,
             "code_text": self.code_text,    # the editor is never cleared: a restart must still know what problem one left in it
+            "ask_record": {k: [{"ask": r["ask"], "intent": r["intent"], "asks": list(r["asks"])} for r in v] for k, v in self.ask_record.items()},
             "ask_streak": self.ask_streak, "last_ask": self.last_ask, "ask_item": self.ask_item, "ask_intent": self.ask_intent,
             "deep_dive_asked": sorted(self.deep_dive_asked), "warnings_given": self.warnings_given, "conduct_notes": self.conduct_notes, "away": self.away, "change_given": self.change_given,
             "refusals": self.refusals, "changes_round": self.changes_round, "gave_up_items": sorted(self.gave_up_items),
+            "reply_owed": self.reply_owed, "owed_text": self.owed_text if self.reply_owed else "",
+            # Found by the guard test (audit 2026-12-10): saved nowhere before, so a restored round re-said its outline and its format check.
+            "outline_said": self.outline_said, "format_confirm_asked": self.format_confirm_asked, "by_order": sorted(self.by_order),
+            "nudges_in_a_row": self.nudges_in_a_row, "turns_since_director": self.turns_since_director,
+            "put_up_told": {str(k): v for k, v in self._put_up_told.items()},
+            # Moments as AGES in seconds (None = never), so a restore on a new process with another clock origin is right (audit 2026-12-10: these were not saved).
+            "ages": {name: self._age(getattr(self, name)) for name in AGE_FIELDS},
+            "evidence_rev": self.evidence_rev, "ask_rev": self.ask_rev, "ask_cand": self.ask_cand, "offered_hints": sorted(self.offered_hints),
+            "hint_offer": None if self.hint_offer is None else {**self.hint_offer, "at": self._age(self.hint_offer["at"]),
+                                                                **({"spoken_at": self._age(self.hint_offer["spoken_at"])} if self.hint_offer.get("spoken_at") is not None else {})},
             "refusal_points": sorted(self.refusal_points), "refusal_sentences": list(self.refusal_sentences), "explained": sorted(self.explained), "opened_aloud": sorted(self.opened_aloud), "promises": self.promises, "promise_asks": self.promise_asks, "promise_done": sorted(self.promise_done), "lines": self.lines.state(),
         }
 
@@ -2318,6 +2731,8 @@ class Conductor:
         c.flow_log = list(data.get("flow_log") or [])
         c.code_text = str(data.get("code_text") or "")
         c.lines = picker_for(blueprint, data.get("lines"))          # a checkpoint from before the pools has none: every line is fresh
+        c.ask_record = {str(k): [{"ask": str(r["ask"]), "intent": str(r.get("intent", "")), "asks": list(r.get("asks") or [])} for r in v]
+                        for k, v in (data.get("ask_record") or {}).items()}
         c.ask_streak, c.last_ask = int(data.get("ask_streak", 0)), str(data.get("last_ask", ""))
         c.ask_item, c.ask_intent = str(data.get("ask_item", "")), str(data.get("ask_intent", ""))
         c.deep_dive_asked = {int(n) for n in data.get("deep_dive_asked") or []}
@@ -2328,4 +2743,19 @@ class Conductor:
         now = clock()
         c.last_activity = now
         c.nudged_at = now
+        # Moments saved as ages, brought back against this clock (a checkpoint from before them has none: they stay unset).
+        for name, age in (data.get("ages") or {}).items():
+            if name in AGE_FIELDS and age is not None:
+                setattr(c, name, now - float(age))
+        c.owed_text = str(data.get("owed_text") or "")
+        c.reply_owed = bool(data.get("reply_owed", False)) and bool(c.owed_text)     # owed only when there is something to answer (the run restores its `unanswered` from owed_text)
+        c.outline_said, c.format_confirm_asked = bool(data.get("outline_said", False)), bool(data.get("format_confirm_asked", False))
+        c.by_order = {str(p) for p in data.get("by_order") or []}
+        c.nudges_in_a_row, c.turns_since_director = int(data.get("nudges_in_a_row", 0)), int(data.get("turns_since_director", 0))
+        c._put_up_told = {int(k): str(v) for k, v in (data.get("put_up_told") or {}).items()}
+        c.evidence_rev, c.ask_rev, c.ask_cand = int(data.get("evidence_rev", 0)), int(data.get("ask_rev", 0)), int(data.get("ask_cand", 0))
+        c.offered_hints = {str(k) for k in data.get("offered_hints") or []}
+        offer = data.get("hint_offer")
+        c.hint_offer = None if not offer else {"item": str(offer["item"]), "step": int(offer["step"]), "at": now - float(offer.get("at") or 0.0),
+                                               **({"spoken_at": now - float(offer["spoken_at"])} if offer.get("spoken_at") is not None else {})}
         return c

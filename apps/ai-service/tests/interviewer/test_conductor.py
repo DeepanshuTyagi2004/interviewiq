@@ -53,14 +53,15 @@ def test_moves_on_at_once_when_the_candidate_is_quiet():
     assert "move_on" in [o.kind for o in c.tick()]
 
 
-def test_silence_nudges_after_20s_talking_and_2min_coding():
+def test_silence_nudges_after_20s_talking_and_1min_coding():
+    # The coding limit is 60 s since commit 9647a8a ("faster silence check-ins while coding"), which was already in HEAD before the 2026-12-10 work; this test still said 2 min.
     c, clock = make()
     clock.advance(21)
     assert [o.kind for o in c.tick()] == ["nudge"]
     to_core(c)
-    clock.advance(100)
+    clock.advance(80)                                    # the second check-in in a row waits 60 s x 1.5 = 90 s
     assert c.tick() == []
-    clock.advance(21)
+    clock.advance(11)
     assert [o.kind for o in c.tick()] == ["nudge"]
 
 
@@ -385,6 +386,8 @@ def test_performance_on_a_problem_is_strong_unless_the_director_says_struggling_
     item = c.current()
     assert c.performance(item) == "strong"
     c.signals["core-1"] = "struggling"
+    assert c.performance(item) == "strong"               # too early: no struggle before the think floor (decided 2026-10-21; kept by the 2026-12-10 floor on every path)
+    clock.advance(c.think_floor_s(item))
     assert c.performance(item) == "struggled"
     c.signals["core-1"] = "strong"
     item.hint_step = 2
@@ -399,6 +402,7 @@ def test_performance_on_a_problem_is_strong_unless_the_director_says_struggling_
 def test_a_candidate_who_struggled_on_the_first_problem_does_not_get_the_second_and_the_round_goes_on_to_the_end():
     c, clock = make()
     _on_problem(c)
+    clock.advance(c.think_floor_s(c.current()))          # a struggle reads only after the think floor (2026-10-21, 2026-12-10)
     c.signals["core-1"] = "struggling"
     assert c.will_skip_next_problem() is True
     c.next_item("t")
@@ -717,9 +721,10 @@ def test_a_parts_time_running_out_asks_the_director_and_says_nothing_itself():
 def test_the_director_moves_a_part_on_when_it_decides():
     c, clock = make()
     to_core(c)
-    clock.advance(300)
+    clock.advance(720)                                      # the think floor of a 20-minute problem: max(480, 0.6 x 1200)
     c.current().turns = 1                                   # a problem nobody has spoken on is not moved on from (see the just-gone-up test)
     c.current().coded = True                                # nor is a coding problem nobody wrote code for
+    c.current().hint_step = 1                               # a struggle-based move on needs a hint offered first
     out = c.apply_brief({"for_position": c.position, "plan_changes": [{"op": "move_on", "reason": "approach is clear"}]})
     assert out["applied"] and [o.kind for o in c.pending_orders()][-1] == "move_on"
 
@@ -1155,9 +1160,8 @@ def test_the_same_question_asked_a_third_time_over_their_replies_orders_it_dropp
     assert c.ask_streak == 2 and _drop_orders(c) == []
     c.note_interviewer_line(ASK)
     assert c.ask_streak == 3
-    assert [o.text for o in _drop_orders(c)] == [
-        "You have asked about this three times now. Do not ask it again, in any wording. "
-        "Take what they said, respond to it briefly, and go on to the next part."]
+    from app.interviewer.conductor import DROP_QUESTION_ORDER
+    assert [o.text for o in _drop_orders(c)] == [DROP_QUESTION_ORDER]       # (the test pinned an older wording of the order)
 
 
 def test_a_different_question_a_part_change_or_a_tool_move_starts_the_count_again():
@@ -1199,7 +1203,7 @@ def test_three_differently_worded_pull_backs_on_one_part_order_the_question_drop
     for line in PULL_BACKS[:2]:
         c.note_interviewer_line(line)
         c.on_candidate_turn()
-    assert c.ask_streak == 2 and _drop_orders(c) == []
+    assert c.ask_streak == 2 and len(_drop_orders(c)) == 1          # on a problem the second ask already orders the build-on (03bc5a6f seq 119-125)
     c.note_interviewer_line(PULL_BACKS[2])
     assert c.ask_streak == 3 and len(_drop_orders(c)) == 1
 
@@ -1219,7 +1223,7 @@ def test_a_pull_back_that_does_not_end_in_a_question_and_ordinary_follow_ups_nev
     assert c.ask_streak == 0
     for line in ("And then what did you change?", "What did that cost you in the end?", "How did the team react to the change afterwards?"):
         c.note_interviewer_line(line)
-        c.on_candidate_turn()
+        c.on_candidate_turn(text="We moved the build onto a separate pipeline and the team adjusted their reviews around it.")      # an answer that carries evidence (a reply that answers nothing is the same demand again, 2026-12-10)
     assert c.ask_streak == 1 and _drop_orders(c) == []
 
 
@@ -1348,7 +1352,7 @@ def test_a_topic_promised_twice_is_kept_once_and_the_ask_count_survives_a_restor
 
 
 def test_a_director_move_on_sent_as_a_problem_goes_up_is_refused_but_one_after_a_turn_is_ordered():
-    c, _ = make()
+    c, clock = make()
     to_core(c)
     assert c.current().turns == 0
     out = c.apply_brief({"for_position": c.position, "plan_changes": [{"op": "move_on"}]})
@@ -1360,6 +1364,8 @@ def test_a_director_move_on_sent_as_a_problem_goes_up_is_refused_but_one_after_a
     assert not [o for o in c.orders if o.kind == "move_on"] and "just gone up" in again["dropped"][-1]["why"]
     c.current().turns = 1
     c.current().coded = True
+    c.current().hint_step = 1
+    clock.advance(c.think_floor_s(c.current()))
     ok = c.apply_brief({"for_position": c.position, "plan_changes": [{"op": "move_on"}]})
     assert len(ok["applied"]) == 1 and [o for o in c.orders if o.kind == "move_on"]
 
@@ -1412,7 +1418,13 @@ def test_may_leave_problem_wants_code_for_a_coding_problem_unless_time_is_up_the
     ok, why = c.may_leave_problem(item)
     assert not ok and why == "they have not written any code for this problem yet: ask them to write it before moving on"
     c.on_code_change("def pair_sum(nums, target):\n    seen = {}\n")
-    assert item.coded and c.may_leave_problem(item) == (True, "")
+    # Typed code is not a reason to leave early any more (03bc5a6f seq 93: one think floor for every path): only the floor, a "strong" read or the exits below.
+    assert item.coded and not c.may_leave_problem(item)[0] and "keep working with them" in c.may_leave_problem(item)[1]
+    c.signals[item.item_id] = "strong"
+    assert c.may_leave_problem(item) == (True, "")                      # a working solution (the director reads it strong) frees it before the floor
+    c.signals.pop(item.item_id)
+    clock.advance(c.think_floor_s(item))
+    assert c.may_leave_problem(item) == (True, "")                      # or the candidate has had the think floor on it
 
     def uncoded():
         d, dclock = make()
@@ -1429,19 +1441,19 @@ def test_may_leave_problem_wants_code_for_a_coding_problem_unless_time_is_up_the
     d, dclock = uncoded()
     d._order("wrap_up_now", "close", dclock())
     assert d.may_leave_problem(d.current())[0]                          # a wrap-up is pending
-    d, _ = uncoded()
+    d, dclock = uncoded()
+    dclock.advance(d.think_floor_s(d.current()))
     d.signals[d.current().item_id] = "struggling"
-    assert d.may_leave_problem(d.current())[0]                          # the director read a struggle
+    assert d.may_leave_problem(d.current())[0]                          # the director read a struggle (after the think floor)
     d, dclock = uncoded()
     d._order("move_on", "director", dclock())
     assert not d.may_leave_problem(d.current())[0]                      # a move_on alone does not excuse a problem nobody coded
-    bp = blueprint()
-    bp["slots"][0]["problem"]["round_type"] = "behavioural"
-    b = Conductor(bp, 3600, clock=Clock(), skills=["Java"])
-    b.start()
-    to_core(b)
+    b, bclock = _round_conductor("behavioural", slots=1, reserves=0)
+    _to_slot(b)
     b.current().turns = 3
-    assert b.may_leave_problem(b.current()) == (True, "")               # a behavioural question has no code
+    assert "written any code" not in b.may_leave_problem(b.current())[1]    # a behavioural question has no code: only the think floor holds it
+    bclock.advance(b.think_floor_s(b.current()))
+    assert b.may_leave_problem(b.current()) == (True, "")
 
 
 def test_code_state_is_per_problem_whatever_the_editor_still_holds():
@@ -2749,6 +2761,7 @@ def test_a_system_design_round_never_gains_a_second_core_even_for_a_strong_candi
 def test_a_dsa_round_still_skips_by_performance():
     c, clock = make()
     _worked_on_core_1(c, clock, seconds=60)
+    clock.advance(c.think_floor_s(c.current()))          # a struggle reads only after the think floor
     c.signals["core-1"] = "struggling"
     assert c.performance(c.current()) == "struggled" and c.will_skip_next_problem()
 
@@ -2944,3 +2957,582 @@ def test_returning_never_pushes_a_time_set_during_the_episode_past_now_and_leave
     clock.advance(10)
     c.on_back()
     assert c.last_activity <= clock() and (done.ended_at or 0) - (done.started_at or 0) == ran
+
+
+# ---------------------------------------------------------------- 03bc5a6f hardening (2026-12-10)
+
+def _fifteen_minute_problem():
+    """The trace's problem 1: a 15-minute timebox, so a think floor of max(480, 0.6 x 900) = 540 s."""
+    bp = blueprint()
+    bp["slots"][0]["timebox_mins"] = 15
+    clock = Clock()
+    c = Conductor(bp, 1800, clock=clock, skills=["Java"])
+    c.start()
+    to_core(c)
+    return c, clock
+
+
+def test_typed_code_does_not_free_a_problem_before_its_think_floor():
+    """03bc5a6f seq 93: struggling at 383 s, then move_on at 447 s with a 540 s floor; the code check skipped the floor."""
+    c, clock = _fifteen_minute_problem()
+    item = c.current()
+    assert c.think_floor_s(item) == 540.0
+    item.turns, item.coded = 4, True
+    clock.advance(447)
+    c.signals[item.item_id] = "struggling"
+    ok, why = c.may_leave_problem(item)
+    assert not ok and "447 s" in why and "540 s" in why
+    out = c.apply_brief({"for_position": c.position, "plan_changes": [{"op": "move_on"}]})
+    assert out["applied"] == [] and not [o for o in c.orders if o.kind == "move_on"]
+    assert c.can_advance()[0] and not c.may_leave_problem(item)[0]          # the talker's next_item path (tools.py) asks may_leave_problem too
+    clock.advance(93)
+    assert c.may_leave_problem(item) == (True, "")
+
+
+def test_the_think_floor_gives_way_to_a_give_up_the_problems_time_a_wrap_up_and_a_strong_solution():
+    for how in ("gave_up", "time_up", "wrap_up", "strong"):
+        c, clock = _fifteen_minute_problem()
+        item = c.current()
+        item.turns, item.coded = 4, True
+        clock.advance(100)
+        if how == "gave_up":
+            c.gave_up_items.add(item.item_id)
+        elif how == "time_up":
+            clock.advance(item.max_seconds)
+        elif how == "wrap_up":
+            c._order("wrap_up_now", "close", clock())
+        else:
+            c.signals[item.item_id] = "strong"
+        assert c.may_leave_problem(item)[0], how
+
+
+def test_a_struggle_move_on_needs_a_hint_first_and_the_move_on_order_carries_the_true_reason():
+    c, clock = _fifteen_minute_problem()
+    item = c.current()
+    item.turns, item.coded = 4, True
+    clock.advance(600)                                                      # past the floor, well inside the 900 s timebox
+    c.signals[item.item_id] = "struggling"
+    out = c.apply_brief({"for_position": c.position, "plan_changes": [{"op": "move_on"}]})
+    assert out["applied"] == [] and "offer a hint" in out["dropped"][0]["why"]
+    assert c.dropped[-1]["kind"] == "move_on" and "offer a hint" in c.dropped[-1]["why"]       # the director reads it next run
+    c.record_hint(1)
+    out = c.apply_brief({"for_position": c.position, "plan_changes": [{"op": "move_on"}]})
+    assert [x["op"] for x in out["applied"]] == ["move_on"]
+    text = next(o for o in c.pending_orders() if o.kind == "move_on").text
+    assert "not the clock" in text and "stuck" in text and "Time for this question is up" not in text
+
+
+def test_a_third_ask_of_one_thing_on_a_problem_is_never_made_the_second_ask_orders_building_on_their_answer():
+    """03bc5a6f seq 119/125/127: 'what does one call return' (reworded) after the candidate had moved to two pointers."""
+    c, _ = make()
+    to_core(c)
+    asks = ("Greedy isn't safe here. So with the recursion, what does one call return to you?",
+            "Right, you've ruled out greedy. Let's pin down the recursion itself — when you make that call, what exactly does a single call give back?")
+    c.note_interviewer_line(asks[0], turn=1)
+    c.on_candidate_turn()
+    assert c.ask_streak == 1 and not [o for o in c.pending_orders() if o.kind == "drop_question"]
+    c.note_interviewer_line(asks[1], turn=2)
+    orders = [o for o in c.pending_orders() if o.kind == "drop_question"]
+    assert c.ask_streak == 2 and len(orders) == 1 and "Do NOT ask it a third time" in orders[0].text and "hint" in orders[0].text
+    c.forget_ask(2)                                                         # that turn was never played: the order is withdrawn
+    assert not [o for o in c.pending_orders() if o.kind == "drop_question"]
+
+
+def test_on_a_talking_part_the_third_ask_still_orders_the_drop():
+    c, _ = make()
+    c.note_interviewer_line(ASK)
+    c.note_interviewer_line(ASK_AGAIN)
+    assert c.repeat_limit() == 3 and _drop_orders(c) == []
+    c.note_interviewer_line(ASK)
+    assert len(_drop_orders(c)) == 1
+
+
+def test_a_direct_question_about_how_the_interview_ends_gets_an_answer_order_and_no_reveal():
+    """03bc5a6f seq 51, 59, 61."""
+    c, clock = make()
+    to_core(c)
+    q1 = "Okay, what is that? Uh, hi, so in what phase will the interview end?"
+    q3 = "I'm asking how will this interview end like What are the things that will mark this intuition?"
+    assert c.process_question(q1) and c.process_question(q3)
+    assert not c.process_question("What is the time complexity of this interview question's brute force?")
+    assert not c.process_question("Are you going to answer my question?")           # nothing was asked yet
+    order = c.on_process_question()
+    assert order.kind == "answer_question" and "Never state a length, a score" in order.text and "Do not call reveal" in order.text
+    assert c.on_process_question() is order                                          # asked again while pending: one order
+    assert c.process_question("Are you going to answer my question?")               # now it is a repeat of that ask
+    assert not [o for o in c.orders if o.kind == "reveal_request"] and not c.reveal_was_asked()
+    c.on_reveal_request("constraints")
+    assert c.reveal_was_asked()
+    clock.advance(500)
+    assert not c.reveal_was_asked()
+
+
+def test_one_problem_line_order_per_problem_and_no_check_in_while_it_is_owed_or_being_read():
+    """03bc5a6f seq 12-13: the check-in came before the problem's own line, and two problem_line orders were queued."""
+    c, clock = make()
+    c.next_item("done")
+    c.next_item("done")
+    assert c.current().item_id == "core-1" and c.line_hold()              # the put-up is ordered: its line is owed
+    first = c.add_problem_line(1)
+    assert c.add_problem_line(1) is first and len([o for o in c.pending_orders() if o.kind == "problem_line"]) == 1
+    assert c.line_hold()                                                  # pending
+    c.consume([first])
+    assert c.line_hold()                                                  # being read
+    clock.advance(16)
+    assert not c.line_hold()
+    c.on_candidate_turn()
+    clock.advance(200)
+    assert [o.kind for o in c.tick()] == ["nudge"]                        # an ordinary silence still gets its check-in afterwards
+
+
+def test_no_nudge_while_the_problem_line_is_owed():
+    c, clock = make()
+    c.next_item("done")
+    c.next_item("done")
+    c.on_candidate_turn()
+    clock.advance(25)
+    assert "nudge" not in [o.kind for o in c.tick()]
+
+
+# ---------------------------------------------------------------- fix round 2 (audit 2026-12-10)
+from app.interviewer.conductor import (ANSWER_ORDERS, BUILD_ON_ORDER, HINT_OFFER_ORDER, last_question, WAIT_ORDER, WORKING_S, HINT_OFFER_SILENCE_S, gives_evidence)  # noqa: E402
+
+# Every attribute of a Conductor is either in `checkpoint()` (by its own name, or inside "ages") or listed here with the reason it is not. A new attribute that is in
+# neither fails the test below: that is how line_owed_at, line_said_at, process_asked_at, reveal_asked_at, outline_said and others were forgotten.
+EPHEMERAL = {
+    "blueprint", "rules", "round_rules", "round_type", "round_seconds", "clock", "skills",     # constructor arguments: restore() is given them again
+    "agent_speaking", "candidate_speaking", "agent_spoke_at",                                    # live audio state: a new process starts with nobody speaking
+    "last_activity", "nudged_at",                                                                # restore() sets both to now (a restart is not a silence)
+    "triggers",                                                                                  # director wake-ups: the next tick raises what is still due
+    "_agent_started_at",                                                                          # live audio state (see agent_speaking)
+    "_ask_log",                                                                                  # lets forget_ask take back one turn of this process; a restart forgets the log, not the streak
+    "_directed", "_directed_from", "_seen",                                                      # mark_covered's per-process scan position over the interviewer's turns
+}
+
+
+def test_every_conductor_attribute_is_checkpointed_or_listed_as_ephemeral():
+    c, _ = make()
+    saved = c.checkpoint()
+    covered = set(saved) | set(saved["ages"]) | {"_" + key for key in saved} | EPHEMERAL      # (a private attribute is saved under its name without the underscore)
+    missing = sorted(set(vars(c)) - covered)
+    assert not missing, f"new Conductor attributes are in neither checkpoint() nor EPHEMERAL: {missing}"
+
+
+def test_moments_and_the_new_fields_survive_a_restore_on_another_clock():
+    c, clock = make()
+    to_core(c)
+    c.line_owed_at, c.line_said_at = clock() - 5, clock() - 3
+    c.process_asked_at, c.reveal_asked_at = clock() - 40, clock() - 20
+    c.on_code_change("x = 1\n")
+    c.outline_said, c.reply_owed, c.evidence_rev = True, True, 4
+    c.on_candidate_turn(text="Let me think about how the first example works out")
+    c.reply_owed = True
+    c.offered_hints.add("core-1:1")
+    c.hint_offer = {"item": "core-1", "step": 1, "at": clock() - 30}
+    saved = c.checkpoint()
+    later = Clock(50000.0)                                                          # a new process: its clock has another origin
+    back = Conductor.restore(blueprint(), 3600, saved, clock=later)
+    assert (later() - back.line_owed_at, later() - back.line_said_at) == (5.0, 3.0)
+    assert (later() - back.process_asked_at, later() - back.reveal_asked_at) == (40.0, 20.0)
+    assert back.last_code_at == later() and back.outline_said and back.reply_owed and back.owed_text.startswith("Let me think")
+    assert back.offered_hints == {"core-1:1"} and back.hint_offer == {"item": "core-1", "step": 1, "at": later() - 30.0}
+    assert back.evidence_rev == c.evidence_rev
+    bare = Conductor.restore(blueprint(), 3600, {k: v for k, v in saved.items() if k not in ("ages", "reply_owed", "owed_text")}, clock=later)
+    assert bare.line_owed_at is None and bare.reveal_asked_at is None and not bare.reply_owed      # an older checkpoint: unset, and nothing owed
+
+
+# ---- asks per goal, not per wording (03bc5a6f turns 78-91)
+REWORDS = ("Walk me through your approach before you write any code, please. What is your plan?",
+           "Tell me what your plan is for this, in words, before the code. What do you have in mind?",
+           "Before any code, say out loud how you would solve it. What is the idea?")
+
+
+def test_a_reworded_ask_after_a_reply_that_answered_nothing_is_the_same_ask_on_a_problem():
+    c, _ = make()
+    to_core(c)
+    c.note_interviewer_line(REWORDS[0], turn=1)
+    c.on_candidate_turn(text="Theek hai, toh kya batana hai ismein?")             # Hindi muttering: no evidence
+    c.note_interviewer_line(REWORDS[1], turn=2)
+    assert c.ask_streak == 2 and len(_drop_orders(c)) == 1 and "Do NOT ask it a third time" in _drop_orders(c)[0].text
+
+
+def test_the_streak_resets_on_new_evidence_not_on_a_new_wording():
+    c, _ = make()
+    to_core(c)
+    c.note_interviewer_line(REWORDS[0], turn=1)
+    c.on_candidate_turn(text="I would sort the array first and then use two pointers from both ends")
+    c.note_interviewer_line(REWORDS[1], turn=2)
+    assert c.ask_streak == 1 and not _drop_orders(c)                                # they answered: a fresh ask
+    c.on_candidate_turn(text="hmm")
+    c.note_interviewer_line(REWORDS[2], turn=3)
+    assert c.ask_streak == 2                                                        # "hmm" is no evidence
+    c.on_candidate_turn(text="Okay")
+    c.on_code_change("def f(nums):\n    pass\n")                                    # new code is evidence too
+    c.note_interviewer_line(REWORDS[0], turn=4)
+    assert c.ask_streak == 1
+
+
+def test_no_candidate_turn_in_between_keeps_the_wording_rule_and_a_talking_part_is_unchanged():
+    c, _ = make()
+    to_core(c)
+    c.note_interviewer_line("How would you scan the array once and keep the counts?", turn=1)
+    c.note_interviewer_line("Coming back to the problem, what is the complexity?", turn=2)      # a silence nudge, then a different question: not the same demand
+    assert c.ask_streak == 1
+    d, _ = make()
+    d.next_item("done")
+    d.note_interviewer_line(ASK, turn=1)
+    d.on_candidate_turn(text="hmm")
+    d.note_interviewer_line("Which part of the Hisaab app took you the longest to get right?", turn=2)
+    assert d.ask_streak == 1                                                       # on a talking part only the wording counts
+
+
+def test_while_the_candidate_is_working_the_build_on_order_becomes_wait_or_acknowledge():
+    c, clock = make()
+    to_core(c)
+    c.note_interviewer_line(REWORDS[0], turn=1)
+    c.on_candidate_turn(text="mm hmm")
+    c.note_interviewer_line(REWORDS[1], turn=2)
+    c.on_code_change("x")                                                          # typing right now
+    assert [o.text for o in c.speakable_orders() if o.kind == "drop_question"] == [WAIT_ORDER] and "<silent>" in WAIT_ORDER
+    clock.advance(WORKING_S + 1)
+    assert [o.text for o in c.speakable_orders() if o.kind == "drop_question"] == [BUILD_ON_ORDER]
+    c.set_candidate_speaking(True)
+    assert [o.text for o in c.speakable_orders() if o.kind == "drop_question"] == [WAIT_ORDER]
+
+
+def test_gives_evidence_table():
+    for text, expected in (("Okay", False), ("I think I will use a hash map and scan the array once", True), ("I don't know", False),
+                           ("What does the function return for an empty array?", False), ("Theek hai, toh kya batana hai ismein?", False),
+                           ("yeah okay got it thanks", False), ("So first I sort the array then use two pointers from both ends", True),
+                           ("can I use extra space for this", False), ("Aur woh bhi likhna padega include wagairah", False),
+                           ("hmm let me think about it", False)):
+        assert gives_evidence(text) is expected, text
+
+
+# ---- the proactive hint offer
+def _stuck(c, clock, turns=2):
+    """Two asks of one thing, each followed by a reply that answered nothing."""
+    for n, ask in enumerate(REWORDS[:turns], 1):
+        c.note_interviewer_line(ask, turn=n)
+        c.on_candidate_turn(text="hmm")
+    clock.advance(30)                                                              # a pause: they are not typing or speaking
+
+
+def test_no_hint_offer_before_the_think_floor():
+    c, clock = _fifteen_minute_problem()
+    c.current().turns = 3
+    clock.advance(300)
+    _stuck(c, clock)
+    assert "hint_request" not in [o.kind for o in c.tick()]
+
+
+def test_a_hint_offer_after_the_floor_replaces_the_build_on_order_and_is_made_once_per_ladder_step():
+    c, clock = _fifteen_minute_problem()
+    item = c.current()
+    item.turns = 3
+    clock.advance(560)
+    _stuck(c, clock)
+    assert len(_drop_orders(c)) == 1
+    out = [o for o in c.tick() if o.kind == "hint_request"]
+    assert len(out) == 1 and out[0].about == "offer" and out[0].text == HINT_OFFER_ORDER
+    assert "not force it" in HINT_OFFER_ORDER and "Do not call give_hint" in HINT_OFFER_ORDER
+    assert _drop_orders(c) == [] and "nudge" not in [o.kind for o in c.tick()]
+    assert not [o for o in c.tick() if o.kind == "hint_request"]                    # not again for the same step
+    c.consume(out)
+    assert c.hint_offer == {"item": item.item_id, "step": 1, "at": c.hint_offer["at"]}
+    assert not c.accepts_hint_offer("No, let me try a bit more") and c.hint_offer is None
+    assert not c.accepts_hint_offer("yes")                                          # closed by the no
+
+
+def test_a_yes_takes_the_offer_and_the_next_ladder_step_gets_its_own_offer_after_a_fresh_streak():
+    c, clock = _fifteen_minute_problem()
+    item = c.current()
+    item.turns = 3
+    clock.advance(560)
+    _stuck(c, clock)
+    c.consume([o for o in c.tick() if o.kind == "hint_request"])
+    assert c.accepts_hint_offer("Yes please") and c.hint_offer is not None
+    order = c.on_hint_request()
+    assert "call give_hint with step 1" in order.text and c.hint_offer is None
+    c.record_hint(1)
+    c.reset_asks()                                                                  # (the run does this after a tool call)
+    clock.advance(30)
+    assert not [o for o in c.tick() if o.kind == "hint_request" and o.about == "offer"]     # no streak yet
+    c.consume([order])
+    _stuck(c, clock)
+    out = [o for o in c.tick() if o.kind == "hint_request" and o.about == "offer"]
+    assert len(out) == 1 and c.hint_offer["step"] == 2
+
+
+def test_no_hint_offer_while_they_work_after_new_evidence_when_the_ladder_is_spent_or_for_a_declined_step():
+    c, clock = _fifteen_minute_problem()
+    item = c.current()
+    item.turns = 3
+    clock.advance(560)
+    _stuck(c, clock)
+    c.on_code_change("def f(nums):\n    return 1\n")                               # typing now
+    assert not [o for o in c.tick() if o.kind == "hint_request"]
+    clock.advance(30)
+    assert not [o for o in c.tick() if o.kind == "hint_request"]                    # the code was new evidence since the asks
+    d, dclock = _fifteen_minute_problem()
+    d.current().turns, d.current().hint_step = 3, 3
+    dclock.advance(560)
+    _stuck(d, dclock)
+    assert not [o for o in d.tick() if o.kind == "hint_request"]                    # every step given: no offer past the ladder's end
+
+
+def test_a_problem_with_no_ladder_or_a_declined_offer_can_be_left_after_the_floor_without_a_hint():
+    """The hint-before-struggle rule and the proactive offer must never leave a problem unleavable."""
+    bp = blueprint()
+    bp["slots"][0]["timebox_mins"] = 15
+    bp["slots"][0]["hint_ladder"] = []
+    clock = Clock()
+    c = Conductor(bp, 1800, clock=clock, skills=["Java"])
+    c.start()
+    to_core(c)
+    item = c.current()
+    item.turns, item.coded = 4, True
+    clock.advance(600)
+    c.signals[item.item_id] = "struggling"
+    out = c.apply_brief({"for_position": c.position, "plan_changes": [{"op": "move_on"}]})
+    assert [x["op"] for x in out["applied"]] == ["move_on"]                         # no ladder: nothing to offer first
+    e, eclock = _fifteen_minute_problem()                                           # a ladder, offered and declined
+    item = e.current()
+    item.turns, item.coded = 4, True
+    eclock.advance(560)
+    _stuck(e, eclock)
+    e.consume([o for o in e.tick() if o.kind == "hint_request"])
+    assert not e.accepts_hint_offer("no, I will keep trying")
+    e.signals[item.item_id] = "struggling"
+    out = e.apply_brief({"for_position": e.position, "plan_changes": [{"op": "move_on"}]})
+    assert [x["op"] for x in out["applied"]] == ["move_on"]
+
+
+# ---- the candidate's questions
+QUESTIONS = (
+    ("are duplicates possible?", "clarify_problem"), ("Can nums be empty?", "clarify_problem"), ("what is the maximum length of nums?", "clarify_problem"),
+    ("can the array contain negative numbers", "clarify_problem"), ("How many elements can the input have?", "clarify_problem"),
+    ("can you repeat that?", "repeat"), ("sorry I didn't catch that", "repeat"), ("could you say that again please", "repeat"),
+    ("can you see what I've written?", "check_code"), ("can you check my code", "check_code"), ("is this correct?", "check_code"),
+    ("are you there?", "presence"), ("can you hear me?", "presence"),
+    ("I am great, how are you?", "pleasantry"), ("how's it going?", "pleasantry"),
+    ("How are you judging my answer?", "process"), ("How is my code being evaluated?", "process"), ("What are you looking at in this round?", "process"),
+    ("how will this interview end?", "process"),
+    ("how does this approach work?", None), ("I think nums can be empty so I will handle it", None), ("Okay so I will use a hashmap to store the complement", None),
+    ("what is the time complexity of this?", None), ("let me see, the array is sorted so I can use two pointers", None),
+    ("How are you going to approach this problem?", None), ("Can you give me a hint?", None), ("What does the function return?", None), ("I can see the problem now", None),
+)
+
+
+def test_candidate_question_classification_table():
+    c, _ = make()
+    to_core(c)
+    for text, kind in QUESTIONS:
+        assert c.candidate_question(text) == kind, text
+
+
+def test_each_candidate_question_kind_gets_one_answer_order_with_its_own_text_and_a_reply_owed():
+    for kind in ("clarify_problem", "repeat", "check_code", "presence", "pleasantry"):
+        c, _ = make()
+        to_core(c)
+        c.reply_owed = False
+        order = c.on_candidate_question(kind)
+        assert order.kind == "answer_question" and order.about == kind and order.text == ANSWER_ORDERS[kind] and c.reply_owed
+        assert c.on_candidate_question(kind) is order                               # asked again while pending: one order
+    assert "answer-key fact" in ANSWER_ORDERS["clarify_problem"] and "on their screen" in ANSWER_ORDERS["clarify_problem"]
+    assert "without saying whether it is correct" in ANSWER_ORDERS["check_code"] and "fewer words" in ANSWER_ORDERS["repeat"]
+    c, _ = make()
+    to_core(c)
+    assert "Never state a length" in c.on_candidate_question("process").text        # process keeps today's text
+
+
+def test_an_answer_order_whose_turn_said_nothing_is_ordered_once_more_and_never_twice():
+    c, clock = make()
+    to_core(c)
+    order = c.on_candidate_question("presence")
+    c.consume([order])                                                              # a turn took it ... and said nothing
+    clock.advance(5)
+    assert not [o for o in c.tick() if o.kind == "answer_question"]
+    clock.advance(6)
+    assert [o for o in c.tick() if o.kind == "answer_question"] == [order] and not order.consumed and order.tries == 1
+    c.consume([order])
+    clock.advance(30)
+    assert not [o for o in c.tick() if o.kind == "answer_question"]
+    spoken, clock2 = make()
+    to_core(spoken)
+    o2 = spoken.on_candidate_question("repeat")
+    spoken.consume([o2])
+    clock2.advance(1)
+    spoken.set_agent_speaking(False)                                                # the interviewer did speak
+    clock2.advance(30)
+    assert not [o for o in spoken.tick() if o.kind == "answer_question"]
+
+
+def test_the_widened_process_question_keeps_how_does_this_approach_work_out():
+    c, _ = make()
+    for text in ("How are you judging my answer?", "How is my code being evaluated?", "What are you looking at in this round?", "how will I be scored?",
+                 "How is my solution being graded?", "in what phase will the interview end?"):
+        assert c.process_question(text), text
+    for text in ("how does this approach work?", "How are you going to approach this problem?", "What are you looking for in the array?",
+                 "How is the array being modified here?", "what is the time complexity of this solution?"):
+        assert not c.process_question(text), text
+
+
+def test_a_reveal_for_a_kind_already_on_screen_says_so_and_does_not_call_reveal():
+    c, _ = make()
+    to_core(c)
+    shown = c.on_reveal_request("constraints", False, on_screen=True)
+    assert "Do NOT call reveal" in shown.text and "already on their screen" in shown.text and not c.reveal_was_asked()
+    fresh = c.on_reveal_request("constraints", False)
+    assert "Call reveal with kind=constraints" in fresh.text and c.reveal_was_asked()
+
+
+# ---- the per-problem record of questions asked (03bc5a6f seq 115-127: "what does one call return" asked four times while the candidate moved on)
+Q1 = "Greedy isn't safe here. So with the recursion, what does one call return to you?"
+Q2 = "Right, you've ruled out greedy. Let's pin down the recursion itself, when you make that call, what exactly does a single call give back?"
+Q3 = "Hold on, before we go further, let me pin the recursion down. In that recursive call, what does one call return to you?"
+OTHER_EVIDENCE = ("We can think of a two pointer window moving over the whole array every single time.",
+                  "Taking the subset window of K each time and sliding it across the array should work.")
+
+
+def test_a_question_asked_twice_is_held_on_the_third_ask_even_when_the_candidate_said_new_things_in_between():
+    c, _ = make()
+    to_core(c)
+    c.note_interviewer_line(Q1, turn=1)
+    c.on_candidate_turn(text=OTHER_EVIDENCE[0])              # evidence about something else: the old streak resets, the question's count does not
+    assert c.ask_streak == 1 and c.held_ask(Q3) == ""        # asked once so far: not held
+    c.note_interviewer_line(Q2, turn=2)
+    c.on_candidate_turn(text=OTHER_EVIDENCE[1])
+    assert c.ask_streak == 1                                  # the streak rule alone never saw a repeat
+    assert c.held_ask(Q3) == last_question(Q2)                # but the record has: the third ask is held
+    assert len(_drop_orders(c)) == 1 and _drop_orders(c)[0].text == BUILD_ON_ORDER     # and the order for the turn builds on what they said
+    assert c.held_ask("What would you do next with the sliding window you described?") == ""      # a different question is never held
+
+
+def test_only_evidence_that_addresses_the_question_resets_its_count():
+    c, _ = make()
+    to_core(c)
+    c.note_interviewer_line(Q1, turn=1)
+    c.note_interviewer_line(Q2, turn=2)
+    assert c.held_ask(Q3) != ""
+    c.on_candidate_turn(text="So each call returns the best total for the remaining parcels, that is the whole idea of the recursion.")
+    assert c.held_ask(Q3) == ""                               # they answered it: it may be asked again if need be
+
+
+def test_a_candidates_request_to_hear_it_again_is_never_a_repeat():
+    c, _ = make()
+    to_core(c)
+    c.note_interviewer_line(Q1, turn=1)
+    c.note_interviewer_line(Q2, turn=2)
+    c.on_candidate_turn(text="Sorry, can you repeat that please?")
+    assert c.held_ask(Q3) == ""
+
+
+def test_an_ask_the_candidate_never_heard_is_taken_out_of_the_record():
+    c, _ = make()
+    to_core(c)
+    c.note_interviewer_line(Q1, turn=1)
+    c.note_interviewer_line(Q2, turn=2)
+    assert c.held_ask(Q3) != "" and len(_drop_orders(c)) == 1
+    c.forget_ask(2)                                           # turn 2 never played
+    assert c.held_ask(Q3) == "" and _drop_orders(c) == []
+
+
+def test_a_tool_move_clears_the_record_and_the_record_survives_a_restore():
+    c, clock = make()
+    to_core(c)
+    c.note_interviewer_line(Q1, turn=1)
+    c.note_interviewer_line(Q2, turn=2)
+    back = Conductor.restore(c.blueprint, 3600, c.checkpoint(), None, clock, ["Java"])
+    assert back.held_ask(Q3) == last_question(Q2)
+    c.reset_asks()
+    assert c.held_ask(Q3) == ""
+
+
+def test_the_record_is_per_problem():
+    c, _ = make()
+    to_core(c)
+    c.note_interviewer_line(Q1, turn=1)
+    c.note_interviewer_line(Q2, turn=2)
+    c.current().turns = 5
+    c.next_item("done")
+    assert c.current().item_id == "core-2" and c.held_ask(Q3) == ""
+
+
+# ---- an unanswered hint offer no longer withholds hints for 90 s
+def _offered(c, clock):
+    """A hint offer ordered and taken by a turn; returns the order."""
+    c.current().turns = 3
+    clock.advance(560)
+    _stuck(c, clock)
+    order = next(o for o in c.tick() if o.kind == "hint_request" and o.about == "offer")
+    c.consume([order])
+    return order
+
+
+def _spoken(c, clock, seconds=3):
+    c.set_agent_speaking(True)
+    clock.advance(seconds)
+    c.set_agent_speaking(False)
+
+
+def test_an_offer_that_was_only_ordered_never_lapses_before_it_is_played_and_its_silence_clock_starts_when_it_is_spoken():
+    c, clock = _fifteen_minute_problem()
+    _offered(c, clock)
+    clock.advance(40)                                         # ordered and taken 40 s ago, the voice has not played it yet
+    assert c.hint_offer_open() and "spoken_at" not in c.hint_offer
+    _spoken(c, clock)
+    assert c.hint_offer_open() and c.hint_offer["spoken_at"] is not None
+    clock.advance(HINT_OFFER_SILENCE_S - 1)
+    assert c.hint_offer_open()                                # inside the short window
+    clock.advance(2)
+    assert not c.hint_offer_open()                            # said nothing for 20 s after it was spoken: give_hint is back on the menu
+
+
+def test_an_offer_the_candidate_declines_closes_and_the_step_is_not_offered_again_but_a_hint_stays_on_request():
+    c, clock = _fifteen_minute_problem()
+    _offered(c, clock)
+    _spoken(c, clock)
+    c.on_candidate_turn(text="No, let me try a bit more")
+    assert c.hint_offer is None and not c.hint_offer_open()
+    assert not c.accepts_hint_offer("yes")
+    clock.advance(120)
+    c.on_candidate_turn(text="hmm")
+    assert not [o for o in c.tick() if o.kind == "hint_request" and o.about == "offer"]      # that step is not offered again
+    assert "call give_hint with step 1" in c.on_hint_request().text                           # but an explicit request gets it
+
+
+def test_any_other_reply_to_a_spoken_offer_closes_it_so_give_hint_is_back():
+    c, clock = _fifteen_minute_problem()
+    _offered(c, clock)
+    _spoken(c, clock)
+    clock.advance(5)
+    c.on_candidate_turn(text="I think I could use a hash map to remember the values.")
+    assert c.hint_offer is None and not c.hint_offer_open()
+
+
+def test_a_yes_keeps_the_offer_for_accepts_hint_offer_and_a_late_yes_still_takes_a_lapsed_one():
+    c, clock = _fifteen_minute_problem()
+    _offered(c, clock)
+    _spoken(c, clock)
+    c.on_candidate_turn(text="Yes please")
+    assert c.hint_offer is not None and c.accepts_hint_offer("Yes please")
+    d, dclock = _fifteen_minute_problem()
+    _offered(d, dclock)
+    _spoken(d, dclock)
+    dclock.advance(HINT_OFFER_SILENCE_S + 10)
+    assert not d.hint_offer_open()                            # lapsed: the hint is not held back
+    assert d.accepts_hint_offer("sure")                       # a late yes (inside HINT_OFFER_OPEN_S) still means the hint
+
+
+def test_a_reply_before_the_offer_was_spoken_does_not_close_it_and_a_spoken_flag_survives_a_restore():
+    c, clock = _fifteen_minute_problem()
+    _offered(c, clock)
+    c.on_candidate_turn(text="hmm let me look at this again")  # the voice has not played the offer: not a reply to it
+    assert c.hint_offer is not None
+    _spoken(c, clock)
+    back = Conductor.restore(c.blueprint, 1800, c.checkpoint(), None, clock, ["Java"])
+    assert back.hint_offer["spoken_at"] is not None
+    clock.advance(HINT_OFFER_SILENCE_S + 1)
+    back2 = Conductor.restore(c.blueprint, 1800, c.checkpoint(), None, clock, ["Java"])
+    assert not back2.hint_offer_open()

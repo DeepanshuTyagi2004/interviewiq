@@ -40,25 +40,45 @@ TURN_HANDLING: dict[str, Any] = {"preemptive_generation": {"enabled": False},
                                  "endpointing": {"mode": "fixed", "min_delay": 1.0, "max_delay": 6.0}}
 
 
+def interruption_options(settings: Any) -> dict[str, Any]:
+    """How the voice treats the candidate speaking over it. livekit-agents 1.8.7 picks "adaptive" (an ML check that tells a backchannel, "hmm" or
+    "okay", from a real interruption) by itself only on LiveKit Cloud or in dev mode; in a production worker the environment default is the plain
+    voice-activity check, which cut the interviewer off on every cough and "hmm" of a candidate thinking aloud (03bc5a6f). So the mode is set
+    explicitly: INTERVIEWER_INTERRUPTION_MODE = adaptive (default) | vad | auto (leave it to the library). If the adaptive detector cannot be
+    created (no LiveKit inference credentials) the library degrades to the voice-activity check by itself and logs it."""
+    mode = str(getattr(settings, "interviewer_interruption_mode", "adaptive") or "adaptive").strip().lower()
+    return {} if mode == "auto" else {"mode": mode if mode in ("adaptive", "vad") else "adaptive"}
+
+
 def build_turn_handling(settings: Any) -> dict[str, Any]:
     """The turn handling for a session: the turn detector with the configured short wait, or, when INTERVIEWER_TURN_DETECTOR is off or
     the detector cannot be built, no detector and a flat 1.0 s wait after the speech-to-text's end of speech. Never raises: a round
     must not fail to start over turn-taking."""
     fallback = {"preemptive_generation": {"enabled": False}, "turn_detection": "stt",
-                "endpointing": {"mode": "fixed", "min_delay": 1.0, "max_delay": ENDPOINTING_MAX_DELAY_S}}
+                "endpointing": {"mode": "fixed", "min_delay": 1.0, "max_delay": ENDPOINTING_MAX_DELAY_S},
+                "interruption": interruption_options(settings)}
     if not getattr(settings, "interviewer_turn_detector", True):
         logger.warning("INTERVIEWER_TURN_DETECTOR is off: replies start a flat 1.0 s after the speech-to-text's end of speech")
         return fallback
     try:
         threshold = float(getattr(settings, "interviewer_eot_unlikely_threshold", 0.0) or 0.0)
         # LiveKit logs a warning that the server's default is calibrated: lowered on purpose, see the setting.
-        detector = inference.TurnDetector(unlikely_threshold=threshold) if threshold > 0 else inference.TurnDetector()
+        # The mini model (local) and the cloud v1 are multilingual (14 languages, Hindi and English among them): the threshold is looked up by the language the
+        # speech-to-text reports and a single number applies to all of them. `version` is left to the library (v1-mini in a production worker) unless set.
+        kwargs: dict[str, Any] = {}
+        version = str(getattr(settings, "interviewer_turn_detector_version", "") or "").strip()
+        if version:
+            kwargs["version"] = version
+        if threshold > 0:
+            kwargs["unlikely_threshold"] = threshold
+        detector = inference.TurnDetector(**kwargs)
     except Exception as exc:  # noqa: BLE001 - a missing model or native library must not break a round
         logger.warning("the turn detector could not be loaded (%s); replies start a flat 1.0 s after the end of speech", exc)
         return fallback
     min_delay = float(getattr(settings, "interviewer_endpointing_min_delay_seconds", 0.5))
     return {"preemptive_generation": {"enabled": False}, "turn_detection": detector,
-            "endpointing": {"mode": "fixed", "min_delay": min_delay, "max_delay": ENDPOINTING_MAX_DELAY_S}}
+            "endpointing": {"mode": "fixed", "min_delay": min_delay, "max_delay": ENDPOINTING_MAX_DELAY_S},
+            "interruption": interruption_options(settings)}
 
 
 def turn_latency_line(user: dict[str, Any] | None, reply: dict[str, Any]) -> str | None:
@@ -130,6 +150,11 @@ class LiveKitSpeaker:
 
     async def say(self, text: str) -> None:
         await self.session.say(text, allow_interruptions=False).wait_for_playout()
+
+    def set_endpointing_min_delay(self, seconds: float) -> None:
+        """Change the short endpointing wait while the session runs (`AgentSession.update_options`, livekit-agents 1.8.7: it rebuilds the audio
+        recognition's endpointing from the session's merged options, so only the short wait changes; the long wait and the mode stay)."""
+        self.session.update_options(endpointing_opts={"min_delay": float(seconds)})
 
     def backchannel(self, text: str) -> None:
         """"Mm-hmm." while the candidate is mid-thought: not waited on, cut off the moment they go on, and never added to the
@@ -221,3 +246,21 @@ def wire_session_events(session: AgentSession, run: InterviewRun) -> None:
     @session.on("user_input_transcribed")
     def _heard(ev) -> None:
         run.on_user_transcript(ev.transcript, bool(ev.is_final), float(ev.created_at))
+
+    @session.on("error")
+    def _error(ev) -> None:
+        # Audit 2026-12-10: nothing listened for these, so a dead speech-to-text or voice closed the session and the candidate sat in silence.
+        err = getattr(ev, "error", None)
+        try:
+            run.on_voice_error(str(getattr(err, "type", "error")), bool(getattr(err, "recoverable", True)),
+                               str(getattr(err, "error", err))[:300])
+        except Exception:  # noqa: BLE001 - reporting trouble must never raise into the voice pipeline
+            logger.warning("could not handle a voice session error", exc_info=True)
+
+    @session.on("close")
+    def _close(ev) -> None:
+        reason = getattr(ev, "reason", None)
+        try:
+            run.on_voice_closed(str(getattr(reason, "value", reason) or ""), str(getattr(ev, "error", None) or "")[:300])
+        except Exception:  # noqa: BLE001
+            logger.warning("could not handle the voice session closing", exc_info=True)
