@@ -75,7 +75,7 @@ describe("persisted custom practice processes", () => {
     expect(body.job_description.id).toBe(loopId);
     expect(body.job_description.title).toBe("My graph practice");
     expect(body.session).toMatchObject({ company: s.company, role: s.role, level: s.level, specialization: s.specialization });
-    expect(body.round).toMatchObject({ type: "dsa", topics: ["Graph traversal", "Dijkstra"], difficulty: "hard", duration_mins: MOCK_ROUND_MINUTES,
+    expect(body.round).toMatchObject({ type: "dsa", topics: ["Graph traversal", "Dijkstra"], difficulty: "hard", duration_mins: s.roundMinutes ?? MOCK_ROUND_MINUTES,
       format: graph.nodes[0]!.instructions, source: "practice" });
     expect(body.company_brief?.company_specific_patterns).toContain("no company endorsement");
     expect(env.fetch.callsTo(/\/briefs\//)).toHaveLength(0);

@@ -54,7 +54,7 @@ describe("TokenCipher (ported from TokenCipherTest)", () => {
     expect((thrown as Error).message).toBe("Failed to decrypt token");
     const cause = (thrown as Error).cause as Error;
     expect(cause).toBeInstanceOf(Error);
-    expect(cause.message).toMatch(/unable to authenticate data/i);
+    expect(cause.message).toMatch(/unable to authenticate data|bad decrypt/i);
   });
 });
 

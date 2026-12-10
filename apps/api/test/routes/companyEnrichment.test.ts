@@ -86,8 +86,8 @@ describe("verified manual company enrichment", () => {
     const session = (await env.c.repos.sessions.findById(booking.body.id))!;
     // The blueprint is grounded in the published round, not in AI research.
     const request = await env.c.blueprintPrep.assemble(session, "booking");
-    // The published round is 60 minutes (the real round); the mock the AI service prepares is always 45.
-    expect(request.round).toMatchObject({ type: "system-design", duration_mins: MOCK_ROUND_MINUTES, problems: ["Design a cache"], format: "Discuss trade-offs", source: "brief" });
+    // The published round is 60 minutes (the real round); the mock length is the 30-45 draw stored on the session.
+    expect(request.round).toMatchObject({ type: "system-design", duration_mins: session.roundMinutes ?? MOCK_ROUND_MINUTES, problems: ["Design a cache"], format: "Discuss trade-offs", source: "brief" });
     expect(request.company_brief?.company_specific_patterns).toContain("Builds useful tools");
     const listed = await env.http.get(`/api/v1/jds?company=${slug}`).set("Authorization", student);
     expect(listed.body).toEqual([expect.objectContaining({ id: jdId, dataConfidence: "high", dataAvailability: "rich" })]);

@@ -113,6 +113,8 @@ const envSchema = z.object({
   LIVEKIT_URL: withDefault("ws://localhost:7880"),
   LIVEKIT_API_KEY: required,
   LIVEKIT_API_SECRET: required,
+  /** The agent name rounds are dispatched to. A local dev stack sets its own (with the same INTERVIEWER_AGENT_NAME on the worker) so it never takes deployed rounds (audit 2026-12-10). */
+  LIVEKIT_AGENT_NAME: withDefault("interviewer"),
 });
 
 export type Config = ReturnType<typeof toConfig>;
@@ -174,7 +176,7 @@ function toConfig(e: z.infer<typeof envSchema>) {
       runTimeoutMinutes: e.EVALUATION_RUN_TIMEOUT_MINUTES,
       autoRetries: e.EVALUATION_AUTO_RETRIES,
     },
-    livekit: { url: e.LIVEKIT_URL, apiKey: e.LIVEKIT_API_KEY, apiSecret: e.LIVEKIT_API_SECRET },
+    livekit: { url: e.LIVEKIT_URL, apiKey: e.LIVEKIT_API_KEY, apiSecret: e.LIVEKIT_API_SECRET, agentName: e.LIVEKIT_AGENT_NAME },
   };
 }
 

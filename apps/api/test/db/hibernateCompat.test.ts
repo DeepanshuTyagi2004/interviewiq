@@ -82,8 +82,11 @@ describe("adopting the Hibernate-created database", () => {
     // Postgres 18 (PGlite) also lists NOT NULLs as constraints; nullability is compared on the columns above.
     const keyCons = (cons: typeof before.cons) => cons.filter((c) => c.ty !== "n");
     // 0004 intentionally extends the existing status check to permit cancellation.
+    // 0012 intentionally extends the app_user role check to permit CANDIDATE.
     const expectedCons = keyCons(before.cons).map((c) => c.t === "interview_sessions" && c.ty === "c" && c.def.includes("SCHEDULED")
-      ? { ...c, def: c.def.replace("'ABORTED_TECHNICAL'::character varying]", "'ABORTED_TECHNICAL'::character varying, 'CANCELLED'::character varying]") } : c);
+      ? { ...c, def: c.def.replace("'ABORTED_TECHNICAL'::character varying]", "'ABORTED_TECHNICAL'::character varying, 'CANCELLED'::character varying]") }
+      : c.t === "app_user" && c.ty === "c" && c.def.includes("'ADMIN'")
+        ? { ...c, def: c.def.replace("'USER'::character varying, 'ADMIN'", "'USER'::character varying, 'CANDIDATE'::character varying, 'ADMIN'") } : c);
     expect(keyCons(after.cons)).toEqual(expect.arrayContaining(expectedCons));
     expect(after.idx).toEqual(expect.arrayContaining(before.idx));
 
@@ -101,6 +104,7 @@ describe("adopting the Hibernate-created database", () => {
       "auth_token.user_id uuid null=NO",
       "companies.aliases ARRAY null=NO",
       "companies.business_model character varying null=YES",
+      "companies.code_standard character varying null=YES",
       "companies.funding_stage character varying null=YES",
       "companies.headcount_band character varying null=YES",
       "companies.origin character varying null=NO",
@@ -131,9 +135,21 @@ describe("adopting the Hibernate-created database", () => {
       "interview_processes.updated_at timestamp with time zone null=NO",
       "interview_processes.user_id uuid null=NO",
       "interview_sessions.blueprint_version integer null=YES",
+      "interview_sessions.code_standard character varying null=YES",
+      "interview_sessions.company_tier smallint null=YES",
+      "interview_sessions.eval_attempts integer null=NO",
+      "interview_sessions.eval_error_code character varying null=YES",
+      "interview_sessions.eval_outcome character varying null=YES",
+      "interview_sessions.eval_retry_window_start timestamp with time zone null=YES",
+      "interview_sessions.eval_run_id character varying null=YES",
+      "interview_sessions.eval_run_started_at timestamp with time zone null=YES",
+      "interview_sessions.eval_status character varying null=YES",
+      "interview_sessions.eval_version character varying null=YES",
+      "interview_sessions.evaluated_at timestamp with time zone null=YES",
       "interview_sessions.live_summary jsonb null=YES",
       "interview_sessions.loop_id uuid null=YES",
       "interview_sessions.node_id character varying null=YES",
+      "interview_sessions.pass_mark numeric null=YES",
       "interview_sessions.practice_prep jsonb null=YES",
       "interview_sessions.prep_briefing jsonb null=YES",
       "interview_sessions.prep_error_code character varying null=YES",
@@ -144,6 +160,11 @@ describe("adopting the Hibernate-created database", () => {
       "interview_sessions.prep_run_id character varying null=YES",
       "interview_sessions.prep_run_started_at timestamp with time zone null=YES",
       "interview_sessions.prepared_at timestamp with time zone null=YES",
+      "interview_sessions.retake_after timestamp with time zone null=YES",
+      "interview_sessions.round_difficulty character varying null=YES",
+      "interview_sessions.round_minutes integer null=YES",
+      "interview_sessions.score numeric null=YES",
+      "interview_sessions.verdict character varying null=YES",
       "job_descriptions.ctc_max_lpa numeric null=YES",
       "job_descriptions.ctc_min_lpa numeric null=YES",
       "job_descriptions.ctc_source_count integer null=YES",
@@ -203,6 +224,7 @@ describe("adopting the Hibernate-created database", () => {
       "CREATE INDEX idx_auth_token_user_purpose ON public.auth_token USING btree (user_id, purpose)",
       "CREATE INDEX idx_loop_user ON public.loops USING btree (user_id)",
       "CREATE INDEX idx_process_user ON public.interview_processes USING btree (user_id)",
+      "CREATE INDEX idx_session_eval_status ON public.interview_sessions USING btree (eval_status)",
       "CREATE INDEX idx_session_loop ON public.interview_sessions USING btree (loop_id)",
       "CREATE UNIQUE INDEX auth_token_pkey ON public.auth_token USING btree (id)",
       "CREATE UNIQUE INDEX auth_token_token_hash_unique ON public.auth_token USING btree (token_hash)",

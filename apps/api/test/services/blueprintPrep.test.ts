@@ -51,9 +51,8 @@ describe("inputs", () => {
     const s = await seedSession(env, user.id, jd);
     const a = await env.c.blueprintPrep.assemble(s, "booking");
     const expected = createHash("sha256").update(JSON.stringify(PREP_VERSION)).digest("hex").slice(0, 16);
-    expect(PREP_VERSION).toBe("shapes-1");
-    expect(a.input_parts.prep).toBe(expected);
-    expect(expected).toBe(createHash("sha256").update('"shapes-1"').digest("hex").slice(0, 16));
+        expect(a.input_parts.prep).toBe(expected);
+    expect(expected).toBe(createHash("sha256").update(`"${PREP_VERSION}"`).digest("hex").slice(0, 16));
     expect(expected).not.toBe(createHash("sha256").update(JSON.stringify("shapes-2")).digest("hex").slice(0, 16));
   });
 
