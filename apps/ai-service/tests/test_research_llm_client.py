@@ -351,7 +351,7 @@ def test_google_only_and_legacy_factory_and_additive_result_contract():
 
 
 def test_no_configured_provider_fails_without_creating_a_client():
-    with pytest.raises(LLMError, match="No research LLM keys configured"):
+    with pytest.raises(LLMError, match="No LLM keys configured"):
         build_research_llm_client(_settings(llm_api_keys=[], groq_api_keys=[]))
 
 
@@ -537,3 +537,16 @@ def test_multiple_models_without_google_exhaust_each_pair_once_and_bound_attempt
                 await client.complete_full("s", "u")
         assert len(seen) == len(set(seen)) == error.value.attempts == 6
     asyncio.run(go())
+
+
+def test_blueprint_client_gives_openrouter_12000_and_groq_3500():
+    from app.blueprint.llm import build_blueprint_llm
+
+    client = build_blueprint_llm(_settings(
+        openrouter_api_key="synthetic-or", openrouter_base_url="https://openrouter.invalid/api/v1",
+        blueprint_max_output_tokens=3500, blueprint_openrouter_max_output_tokens=12000,
+        blueprint_deadline_seconds=30.0, blueprint_groq_stage_seconds=5.0,
+        research_max_output_tokens=2048,
+    ))
+    assert client._openrouter._max_tokens == 12000
+    assert client._max_tokens == 3500

@@ -34,7 +34,8 @@ class ResearchLLMClient(LLMClient):
 
     def __init__(self, settings: Settings, *, deadline_seconds: float | None = None,
                  groq_stage_seconds: float | None = None, max_output_tokens: int | None = None,
-                 gemini_stage_fraction: float = 0.6, tier: str = "fast"):
+                 gemini_stage_fraction: float = 0.6, tier: str = "fast",
+                 openrouter_max_output_tokens: int | None = None):
         keys = list(dict.fromkeys(k.strip() for k in settings.groq_api_keys if k.strip()))
         models = list(dict.fromkeys(model.strip() for model in
                                    [settings.groq_model, *settings.groq_fallback_models] if model.strip()))
@@ -45,9 +46,11 @@ class ResearchLLMClient(LLMClient):
             raise LLMError("No LLM keys configured (OPENROUTER_API_KEY, GEMINI_API_KEY, GROQ_API_KEY, Cloudflare "
                            "or LLM_API_KEY).")
         # OpenRouter (the tier's model) answers first when configured and replaces Gemini; otherwise a paid Gemini
-        # key answers first. The free-tier chain below is the fallback either way.
-        self._openrouter = OpenRouterClient(settings, tier=tier, max_output_tokens=max_output_tokens
-                                            or settings.research_max_output_tokens) if openrouter else None
+        # key answers first. The free-tier chain below is the fallback either way. OpenRouter has no per-minute
+        # ledger, so a caller may give it a bigger output cap than Groq's (openrouter_max_output_tokens).
+        self._openrouter = OpenRouterClient(settings, tier=tier, max_output_tokens=openrouter_max_output_tokens
+                                            or max_output_tokens or settings.research_max_output_tokens) \
+            if openrouter else None
         self._gemini = GeminiClient(settings, max_output_tokens=max_output_tokens or settings.research_max_output_tokens) \
             if gemini_keys and not openrouter else None
         self._groq_clients = [LLMClient(
