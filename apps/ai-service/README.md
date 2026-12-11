@@ -39,20 +39,17 @@ tests/                 self-checks (run: python -m tests.test_json_parse)
 
 ## Configuration (all from environment)
 
-Required — the service **fails fast at startup** if any is unset:
+Required — the service **fails fast at startup** if any is unset (LLM calls also need `OPENROUTER_API_KEY`, the only LLM key):
 
 | Var | Purpose |
 |---|---|
 | `EXA_API_KEY` | Exa search key. |
-| `LLM_API_KEY` | Google AI Studio key(s), comma-separated. |
-| `LLM_MODEL_NAME` | Model name to request (for example `gemma-3-27b-it`). |
 | `MONGODB_URL` | MongoDB connection string. |
 | `INTERNAL_API_KEY` | Shared secret with interviewiq-api. |
 
-> Correction (EGM bootstrap, from `app/config.py`): the required variables are the five above. The earlier
-> `LLM_BASE_URL`, `LLM_MODEL` and `MONGODB_URI` names no longer match `Settings` (aliases in `app/config.py`).
-> `LLM_BASE_URL` is an optional alias with a default; the standalone `export` example in the Run section below
-> predates this and should use `MONGODB_URL`, `LLM_API_KEY`, `LLM_MODEL_NAME` and `EXA_API_KEY`.
+LLM: OpenRouter is the only provider. Set `OPENROUTER_API_KEY`; models, caps and deadlines have defaults
+(`LLM_FAST_MODEL`, `LLM_SMART_MODEL`, `LLM_FALLBACK_MODELS`, `EVALUATION_*`; see `app/llm/README.md`).
+Old `LLM_API_KEY`, `LLM_MODEL_NAME`, `LLM_BASE_URL`, `GEMINI_*`, `GROQ_*` and `CLOUDFLARE_*` variables are ignored.
 
 Optional (defaults in `app/config.py`): `MONGODB_DB`, `API_BASE_URL`,
 `SCRAPER_DELAY_SECONDS`, `SCRAPE_INTERVAL_DAYS`, `BRIEF_MIN_INTERVAL_HOURS`,
@@ -65,10 +62,8 @@ Usually via `interviewiq-infra` (`docker compose up`). Standalone:
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-# LLM_BASE_URL points at your host OpenAI-compatible server (LM Studio default 1234).
-# Running on the host like this, use 127.0.0.1; inside Docker use host.docker.internal.
-export LLM_BASE_URL=http://127.0.0.1:1234 LLM_MODEL=google/gemma-4-e4b \
-       MONGODB_URI=mongodb://localhost:27017 INTERNAL_API_KEY=dev-key
+export OPENROUTER_API_KEY=<openrouter-key> EXA_API_KEY=<exa-key> \
+       MONGODB_URL=mongodb://localhost:27017 INTERNAL_API_KEY=dev-key
 uvicorn app.main:app --reload --port 8000
 ```
 
@@ -101,10 +96,8 @@ product-IP drafts for human review. `app/obs/` is an **optional** Langfuse span 
 
 ## Swapping the LLM
 
-Callers depend only on the abstract `LLMClient` (`app/llm/client.py`). To move off
-llama.cpp, write a new concrete client and change the one `build_llm_client` factory —
-no caller changes. `OpenAICompatibleClient` already works for llama.cpp, vLLM, Ollama,
-and OpenAI.
+Callers depend only on the abstract `LLMClient` (`app/llm/client.py`). Change a model with `LLM_FAST_MODEL`,
+`LLM_SMART_MODEL` or `LLM_FALLBACK_MODELS`; all calls go to OpenRouter through `OpenRouterClient`.
 
 ## Caveats (honest)
 
@@ -163,92 +156,27 @@ collection and live interview flows are independent. Only the overview runner is
 - `record`: live, and every response is saved to `RESEARCH_FIXTURES_DIR` (gitignored; the files are real web text).
 - `replay`: serves the saved responses, so a run is free, deterministic and offline.
 
-**Gemini first (paid key).** Set `GEMINI_API_KEY` (comma-separated keys rotate) and every routed call (research,
-question-bank content, profile scoring and interview blueprints) goes to Gemini first over the native
-`generateContent` API (`app/llm/gemini_client.py`): `GEMINI_MODEL_NAME` (default `gemini-3.8-flash`), JSON mode,
-thought parts skipped, `GEMINI_THINKING_LEVEL` (default `low`), and its own output budget
-(`GEMINI_MAX_OUTPUT_TOKENS`, 8192; the smaller per-caller caps exist for Groq's per-minute ledger). The key travels
-in the `x-goog-api-key` header, never the URL or logs; a 429 cools a key, a 401/403 quarantines it, and a truncated
-or non-JSON reply gets one repair on the same key. Gemini gets at most 60% of the caller's deadline, then the chain
-below answers. With Gemini set, the research cache identity leads with Gemini (`fallback_route` holds the chain), so
-Gemini and Groq answers never share cache entries; without it every identity is unchanged.
-
-**Research LLM routing.** Set optional `GROQ_API_KEY` to a comma-separated list of Groq keys
-(whitespace and duplicates are removed) to use Groq as the research runner/CLI's primary provider.
-Each eligible key is attempted for `GROQ_MODEL_NAME`, then for each optional model in
-`GROQ_FALLBACK_MODELS`, then optional Cloudflare Workers AI, before the existing Google AI Studio `LLM_*`
-configuration. `GROQ_FALLBACK_MODELS` is comma-separated, trimmed and deduplicated in order;
-unset or blank defaults to an empty list and preserves the primary model. Empty or unset
-`GROQ_API_KEY` skips Groq; leaving Cloudflare unconfigured too preserves the existing provider behavior. This routing
-also serves question-bank content, profile scoring and interview blueprints (each with its own deadline and output
-cap); résumé parsing and other `build_llm_client` callers keep their existing configuration.
-
-The default `GROQ_MODEL_NAME=openai/gpt-oss-120b` is selected from
-[Groq's official production models](https://console.groq.com/docs/models).
-The optional local setup in `.env.example` sets `GROQ_FALLBACK_MODELS=openai/gpt-oss-20b`:
-**Groq 120b keys → Groq 20b keys → Cloudflare GPT-OSS 120b → Google** when Cloudflare is configured
-(subject to key/model availability and cooldowns).
-`GROQ_BASE_URL` defaults to `https://api.groq.com/openai/v1`; `GROQ_TIMEOUT_SECONDS` defaults
-to **30 seconds per Groq request** and must be positive. Research now uses the bounded policy below,
-not the legacy `LLM_TIMEOUT_SECONDS`/retry loop for Google. Other workflows are unchanged.
-No live speed or quality comparison is implied by this configuration.
-
-**Optional Cloudflare fallback.** Set both `CLOUDFLARE_API_TOKEN` (with Workers AI access) and
-`CLOUDFLARE_ACCOUNT_ID` in the ignored local `.env`; both blank disables it, and a partial pair
-fails configuration validation. Account IDs must contain only ASCII letters and digits to keep
-the API URL path safe. The default `CLOUDFLARE_MODEL_NAME` is
-`@cf/openai/gpt-oss-120b`, with a **128K-token context window**.
-`CLOUDFLARE_TIMEOUT_SECONDS` defaults to **30**, positive and finite;
-`CLOUDFLARE_MAX_TOKENS` defaults to **4096**, conservatively bounded to an integer from 1 to 24,000. Input and output together
-must fit the model context. Without Groq keys, Cloudflare is tried before Google.
-
-**Bounded research requests.** Groq JSON mode and output caps apply to both Groq models. Invalid or
-truncated output gets at most one format repair per model, then the next provider/model is tried.
-Per-client key/model quota ledgers reserve estimated input plus capped output before dispatch;
-actual usage and remaining/reset headers reconcile reservations. Exhausted keys are skipped rather
-than probed repeatedly. Ledgers are local to one research client, not shared between service replicas;
-provider organization quotas remain authoritative.
+**Research LLM routing.** Research calls run on OpenRouter's fast tier (`LLM_FAST_MODEL`), with OpenRouter trying
+`LLM_FALLBACK_MODELS` when the model errors. The same client serves question-bank content, profile scoring and interview
+blueprints on the smart tier, each with its own deadline and output cap. Invalid or truncated output gets at most one
+format repair.
 
 | Setting | Default | Scope |
 |---|---|---|
-| `RESEARCH_LLM_DEADLINE_SECONDS` | 75s | Entire routed call, including provider queue waits |
-| `RESEARCH_GROQ_STAGE_SECONDS` | 25s | All Groq attempts combined |
-| `RESEARCH_GOOGLE_TIMEOUT_SECONDS` | 12s | Per eligible Google key, once each; capped at 12s |
+| `RESEARCH_LLM_DEADLINE_SECONDS` | 75s | One LLM call, including its backup model |
 | `RESEARCH_OPERATION_TIMEOUT_SECONDS` | 90s | Source chunks/repairs and gateway queue-inclusive calls |
-| `RESEARCH_MAX_OUTPUT_TOKENS` | 2048 | Research output cap; Cloudflare also respects its own lower cap |
-| `RESEARCH_GROQ_TPM` / `RESEARCH_GROQ_RPM` | 8000 / 30 | Conservative local quota defaults |
+| `RESEARCH_MAX_OUTPUT_TOKENS` | 2048 | Research output cap |
 | `RESEARCH_CHUNK_CHARS` / `RESEARCH_MAX_CHUNKS` | 4500 / 4 | Overlapping source windows; oversized input fails explicitly |
 
-Cloudflare's 30s deadline includes its lock wait. Failures/cancellation release locks and maintain
-shared cooldowns. Logs identify provider, model, key index, state and safe parse/finish categories.
 Source windows preserve absolute evidence offsets. Partial window failures remain visible and get
 the existing bounded saved-source retry; they are not treated as complete extraction. These caps are
 per extraction operation, **not a deadline for the entire company run**. No production latency gain
 is claimed from mocked timeout tests. Changed extraction prompts need new fixtures when using replay.
 
-[Workers AI pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/) provides
-**10,000 neurons per day**, resetting at **00:00 UTC**. Free-plan requests beyond the allocation
-are limited; **paid-account usage beyond the allocation is billed**. This is not unlimited free
-inference and configuring the fallback does not enable a paid plan. The
-[selected model](https://developers.cloudflare.com/workers-ai/models/gpt-oss-120b/)
-is priced at **$0.35 per million input tokens** and **$0.75 per million output tokens** outside
-the allocation. Check current account usage and provider pricing before increasing workloads.
-
-[Groq's official rate-limit documentation](https://console.groq.com/docs/rate-limits) lists the
-free plan for **both** `openai/gpt-oss-120b` and `openai/gpt-oss-20b` as **30 RPM, 8K TPM,
-1K RPD and 200K TPD**. Limits are organization-scoped and may be shared; extra keys or models
-do not guarantee additive throughput or bypass quotas. Check the organization's
-[Limits page](https://console.groq.com/settings/limits) for its current effective limits.
-
-LLM spans and newly recorded fixtures retain the provider/model that actually answered, including
-fallback responses. Cache entries are separated by non-secret routing configuration and preserve
-the original response's attribution on hits. Nonempty Groq fallback-model lists, including their
-order, are part of cache and fixture identity; an empty list preserves existing identities.
-Cloudflare-enabled routes include the ordered provider/model chain, excluding the account ID and
-token; disabling Cloudflare preserves existing routing identities. Groq- or Cloudflare-enabled
-fixtures use a distinct routing identity; Google-only fixtures retain the existing request format
-for replay. Configured Groq keys and the Cloudflare token are redacted from research traces, and
-routing identities omit URL credentials, query strings and fragments.
+LLM spans and newly recorded fixtures retain the model that actually answered, including backup-model
+responses. Cache entries are separated by the non-secret routing identity (the tier model and the backup
+model list), so changing either misses the cache once; hits keep the original response's attribution.
+Routing identities omit URL credentials, query strings and fragments.
 
 **CLI** (examples from `app/research/cli.py`):
 
@@ -333,7 +261,7 @@ The service root. `app/` is the FastAPI package (see [app/README.md](./app/READM
 - `package.json` scripts: `setup`, `dev`, `test`, `dev:interviewer`.
 
 ### Invariants
-- Required settings: `EXA_API_KEY`, `LLM_API_KEY`, `LLM_MODEL_NAME`, `MONGODB_URL`, `INTERNAL_API_KEY`; startup fails fast without them.
+- Required settings: `EXA_API_KEY`, `MONGODB_URL`, `INTERNAL_API_KEY`; startup fails fast without them. LLM calls need `OPENROUTER_API_KEY`.
 - Internal routes require the `X-Internal-Api-Key` header.
 - Python deps live in `requirements.txt`; `package.json` only lets turbo and pnpm run tasks.
 

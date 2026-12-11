@@ -12,7 +12,7 @@ import app.linkedin.api as api
 from app.linkedin.extract import ImportExtractError, validate_claims
 from app.linkedin.pdf import MAX_PDF_BYTES, LinkedInPdfError, profile_text
 from app.linkedin.url import canonical_profile_url
-from app.llm.client import LLMClient, LLMError
+from app.llm.client import LLMError
 
 URL = "https://www.linkedin.com/in/example-engineer/"
 # The shape of LinkedIn's "Save to PDF": sidebar contact block (slug wrapped before "(LinkedIn)"),
@@ -89,7 +89,7 @@ class FakeLLM:
 
 
 def setup_app(monkeypatch, llm=None):
-    settings = SimpleNamespace(internal_api_key="test-internal-key", resume_llm_model="", llm_model="fake")
+    settings = SimpleNamespace(internal_api_key="test-internal-key")
     monkeypatch.setattr(deps, "get_settings", lambda: settings)
     monkeypatch.setattr(api, "get_settings", lambda: settings)
     llm = llm or FakeLLM()
@@ -150,7 +150,7 @@ def test_parse_returns_evidence_gated_pdf_draft_without_contacts(monkeypatch):
     response = request(app)
     assert response.status_code == 200
     data = response.json()
-    assert options == [{"model": None}]
+    assert options == [{}]
     assert len(llm.calls) == 1 and "example@example.com" not in llm.calls[0][1]
     assert data["method"] == "pdf" and data["sourceUrl"] == URL
     assert data["provider"] is None and data["retrievedAt"] is None and data["partial"] is True

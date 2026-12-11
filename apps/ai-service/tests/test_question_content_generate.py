@@ -16,7 +16,7 @@ def _settings():
 
 
 class _Result:
-    def __init__(self, data, model="groq/test"):
+    def __init__(self, data, model="openrouter/test"):
         self.data, self.model = data, model
 
 
@@ -66,7 +66,7 @@ def test_dsa_content_is_proven_by_two_solutions_and_inferred_facts_fill_gaps(mon
     assert status == "verified" and len(llm.calls) == 1
     (_, slug, patch), = saved
     assert slug == "longest-run" and patch["content_status"] == "verified" and patch["content_error"] is None
-    assert patch["content_version"] == CONTENT_VERSION and patch["content_model"] == "groq/test"
+    assert patch["content_version"] == CONTENT_VERSION and patch["content_model"] == "openrouter/test"
     assert patch["difficulty"] == "medium" and patch["level_tags"] == ["fresher", "sde1"] and patch["topic_tags"] == ["Array", "Sliding Window"]
     assert patch["company_tags"] == ["amazon", "flipkart"] and patch["company_evidence"] == {"amazon": "reported", "flipkart": "inferred"}
     assert patch["content"]["examples"][0]["expected"] == 3 and patch["content"]["brute_force_solution"]["entry_point"] == "longest_run"
@@ -187,9 +187,9 @@ def test_quota_exhaustion_waits_and_retries_but_other_errors_fail_fast(monkeypat
                 raise RuntimeError(self.errors.pop(0))
             return await super().complete_full(system, user, label=label)
 
-    busy = _Busy({"content": full_dsa()}, ["Research LLM failed (groq:no_eligible_providers)", "HTTP 429 rate limit"])
+    busy = _Busy({"content": full_dsa()}, ["LLM failed after 5 attempts (openrouter/test). Last error: 429 rate limit", "HTTP 429 rate limit"])
     assert asyncio.run(gen.generate_one(busy, _record(), _settings(), "t")) == "verified" and len(busy.calls) == 1
-    broken = _Busy({"content": full_dsa()}, ["Research LLM failed (groq:invalid_json)"])
+    broken = _Busy({"content": full_dsa()}, ["LLM failed after 5 attempts (openrouter/test). Last error: HTTP 200 but no salvageable JSON"])
     assert asyncio.run(gen.generate_one(broken, _record(), _settings(), "t")) == "failed" and not broken.calls
     assert saved[-1][2]["content_status"] == "failed"
 

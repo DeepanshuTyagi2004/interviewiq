@@ -7,7 +7,7 @@ from pydantic import ValidationError
 from app.config import Settings
 from app.research.budget import Budget, BudgetExhausted
 from app.research.fixtures import FixtureMissing, FixtureStore
-from app.research.gateway import ResearchIO, _routing_identity
+from app.research.gateway import ResearchIO, _routing_identity, extract_key
 from app.research.memory_store import InMemoryResearchStore
 from app.research.models import Mode
 from app.research.store import EventFilter
@@ -19,12 +19,9 @@ from tests.research.fakes import Exploding, FakeExa, FakeLLM, result
 def _settings(**kw) -> Settings:
     return Settings(
         _env_file=None, EXA_API_KEY="test-exa", MONGODB_URL="mongodb://localhost/test",
-        INTERNAL_API_KEY="test-internal", LLM_API_KEY="test-google", LLM_MODEL_NAME="test-model",
-        LLM_BASE_URL="https://generativelanguage.googleapis.com/v1beta/openai",
-        GROQ_API_KEY=[], GROQ_MODEL_NAME="openai/gpt-oss-120b", GROQ_FALLBACK_MODELS=[],
-        GROQ_BASE_URL="https://api.groq.com/openai/v1",
-        CLOUDFLARE_API_TOKEN="", CLOUDFLARE_ACCOUNT_ID="",
-    ).model_copy(update={"research_results_per_query": 2, **kw})
+        INTERNAL_API_KEY="test-internal", OPENROUTER_API_KEY="test-openrouter", LLM_FAST_MODEL="test-fast",
+        OPENROUTER_BASE_URL="https://openrouter.ai/api/v1",
+    ).model_copy(update={"research_results_per_query": 2, "llm_fallback_models": [], **kw})
 
 
 async def _io(tmp_path, *, mode=Mode.LIVE, exa=None, llm=None, exa_cap=10, llm_cap=10, store=None, settings=None):
@@ -186,24 +183,23 @@ class ProviderLLM(FakeLLM):
                                provider=self.provider, model=self.model)
 
 
+KWARGS = dict(prompt_name="p", prompt_version="v1", system="s", user="u", company_slug="m", label="t")
+
+
 @pytest.mark.parametrize("provider,model", [
-    ("groq", "openai/gpt-oss-120b"), ("groq", "openai/gpt-oss-20b"), ("google", "fallback-model"),
-    ("cloudflare", "@cf/openai/gpt-oss-120b"),
+    ("openrouter", "test-fast"), ("openrouter", "backup/model-a"),
 ])
 def test_provider_provenance_survives_record_replay_and_cache(tmp_path, provider, model):
     async def go():
-        settings = _settings(groq_api_keys=["dummy-groq-key"], llm_model="fallback-model",
-                             groq_fallback_models=["openai/gpt-oss-20b"],
-                             cloudflare_api_token="dummy-cloudflare-token", cloudflare_account_id="Account123")
-        kwargs = dict(prompt_name="p", prompt_version="v1", system="s", user="u", company_slug="m", label="t")
+        settings = _settings(llm_fallback_models=["backup/model-a"])
         io, store, t = await _io(tmp_path, settings=settings, mode=Mode.RECORD, llm=ProviderLLM(provider, model))
-        await io.extract_json(**kwargs)
+        await io.extract_json(**KWARGS)
         await t.close()
         (span,) = await store.list_spans("run1")
         assert (span["attrs"]["provider"], span["attrs"]["model"]) == (provider, model)
         # Fresh replay store must read the fixture before a second call can hit the cache.
         replay, replay_store, rt = await _io(tmp_path, settings=settings, mode=Mode.REPLAY, llm=Exploding())
-        assert await replay.extract_json(**kwargs) == await replay.extract_json(**kwargs) == {"answer": 42}
+        assert await replay.extract_json(**KWARGS) == await replay.extract_json(**KWARGS) == {"answer": 42}
         await rt.close()
         spans = await replay_store.list_spans("run1")
         assert [s["attrs"]["cache"] for s in spans] == ["miss", "hit"]
@@ -215,138 +211,85 @@ def test_provider_provenance_survives_record_replay_and_cache(tmp_path, provider
     asyncio.run(go())
 
 
-def test_cache_separates_routes_but_not_keys_or_url_credentials(tmp_path):
+def test_routing_identity_is_openrouter_only():
+    settings = _settings(llm_fallback_models=["backup/model-a", "backup/model-b"])
+    assert _routing_identity(settings) == {
+        "primary": {"provider": "openrouter", "model": "test-fast",
+                    "fallback_models": ["backup/model-a", "backup/model-b"],
+                    "base_url": "https://openrouter.ai/api/v1"},
+    }
+
+
+def test_identity_changes_with_model_and_backup_but_not_with_the_key(tmp_path):
     async def go():
         store = InMemoryResearchStore()
-        kwargs = dict(prompt_name="p", prompt_version="v1", system="s", user="u", company_slug="m", label="t")
-        base = _settings(groq_api_keys=["dummy-groq-key"])
+        base = _settings()
         variants = [
-            base, base.model_copy(update={"groq_api_keys": ["rotated-groq-key"]}),
-            base.model_copy(update={"groq_base_url": "https://user:password@api.groq.com/openai/v1?key=secret#token"}),
-            base.model_copy(update={"groq_model": "other-primary"}),
-            base.model_copy(update={"llm_model": "other-fallback"}),
-            base.model_copy(update={"groq_base_url": "https://other.example.test/v1"}),
-            base.model_copy(update={"groq_api_keys": []}),
-            base.model_copy(update={"groq_api_keys": [], "llm_model": "other-google"}),
-            base.model_copy(update={"groq_fallback_models": ["openai/gpt-oss-20b"]}),
-            base.model_copy(update={"groq_fallback_models": ["openai/gpt-oss-20b", "other-groq"]}),
-            base.model_copy(update={"groq_fallback_models": ["other-groq", "openai/gpt-oss-20b"]}),
-            base.model_copy(update={"groq_api_keys": [], "groq_fallback_models": ["openai/gpt-oss-20b"]}),
+            base,
+            base.model_copy(update={"openrouter_api_key": "rotated-openrouter-key"}),
+            base.model_copy(update={"openrouter_base_url": "https://user:password@openrouter.ai/api/v1?key=secret#token"}),
+            base.model_copy(update={"llm_fast_model": "other-fast"}),
+            base.model_copy(update={"openrouter_base_url": "https://other.example.test/v1"}),
+            base.model_copy(update={"llm_fallback_models": ["backup/a"]}),
+            base.model_copy(update={"llm_fallback_models": ["backup/a", "backup/b"]}),
+            base.model_copy(update={"llm_fallback_models": ["backup/b", "backup/a"]}),
         ]
-        llm = ProviderLLM("google", "fallback-model")
+        llm = ProviderLLM("openrouter", "test-fast")
         for settings in variants:
             io, _, t = await _io(tmp_path, settings=settings, store=store, llm=llm)
-            await io.extract_json(**kwargs)
+            await io.extract_json(**KWARGS)
             await t.close()
-        assert len(llm.calls) == 9
-        assert len(store.extracts) == 9
+        # The rotated key and the credentialed URL share the base identity, so they hit the cache.
+        assert len(llm.calls) == 6
+        assert len(store.extracts) == 6
         for span in await store.list_spans("run1"):
             full = await store.get_span(span["span_id"])
             assert "password" not in str(full["input"])
             assert "secret" not in str(full["input"])
-            assert "dummy-groq-key" not in str(full["input"])
+            assert "routing" not in full["input"]
     asyncio.run(go())
 
 
-def test_legacy_google_fixture_request_still_replays(tmp_path):
+def test_cache_entry_under_an_old_identity_is_a_miss(tmp_path):
     async def go():
-        settings = _settings(groq_api_keys=[])
-        request = {"model": settings.llm_model, "prompt_name": "p", "prompt_version": "v1", "system": "s", "user": "u"}
-        FixtureStore(tmp_path / "fx").write("m", "llm", request, {"data": {"answer": 42}})
-        io, store, t = await _io(tmp_path, settings=settings, mode=Mode.REPLAY, llm=Exploding())
-        assert await io.extract_json(prompt_name="p", prompt_version="v1", system="s", user="u",
-                                     company_slug="m", label="t") == {"answer": 42}
+        settings = _settings()
+        old = {"primary": {"provider": "groq", "model": "openai/gpt-oss-120b",
+                           "base_url": "https://api.groq.com/openai/v1"}}
+        old_key = extract_key("p", "v1", "s", "u", old)
+        llm = ProviderLLM("openrouter", "test-fast")
+        io, store, t = await _io(tmp_path, settings=settings, llm=llm)
+        await store.put_extract({"key": old_key, "prompt_name": "p", "prompt_version": "v1",
+                                 "output": {"answer": "stale"}, "provider": "groq",
+                                 "model": "openai/gpt-oss-120b", "created_at": utcnow()})
+        assert await io.extract_json(**KWARGS) == {"answer": 42}
         await t.close()
-        (span,) = await store.list_spans("run1")
-        assert span["attrs"]["model"] == settings.llm_model
-        assert span["attrs"]["provider"] == "google"
+        assert llm.calls == ["t"]
     asyncio.run(go())
 
 
-@pytest.mark.parametrize("changed_route", [
-    {"llm_model": "changed-fallback"},
-    {"groq_fallback_models": []},
-    {"groq_fallback_models": ["openai/gpt-oss-20b"]},
-    {"groq_fallback_models": ["other-groq", "openai/gpt-oss-20b"]},
-])
-def test_groq_fixture_is_not_reused_for_a_different_fallback_model(tmp_path, changed_route):
+def test_recorded_fixture_under_an_old_identity_does_not_replay(tmp_path):
     async def go():
-        settings = _settings(groq_api_keys=["dummy-groq-key"],
-                             groq_fallback_models=["openai/gpt-oss-20b", "other-groq"])
-        kwargs = dict(prompt_name="p", prompt_version="v1", system="s", user="u", company_slug="m", label="t")
-        io, _, t = await _io(tmp_path, settings=settings, mode=Mode.RECORD,
-                             llm=ProviderLLM("google", settings.llm_model))
-        await io.extract_json(**kwargs)
+        settings = _settings()
+        old_request = {"model": "openai/gpt-oss-120b", "prompt_name": "p", "prompt_version": "v1",
+                       "system": "s", "user": "u",
+                       "routing": {"primary": {"provider": "groq", "model": "openai/gpt-oss-120b",
+                                               "base_url": "https://api.groq.com/openai/v1"}}}
+        FixtureStore(tmp_path / "fx").write("m", "llm", old_request, {"data": {"answer": 42}})
+        io, _, t = await _io(tmp_path, settings=settings, mode=Mode.REPLAY, llm=Exploding())
+        with pytest.raises(FixtureMissing, match="RESEARCH_MODE=record"):
+            await io.extract_json(**KWARGS)
         await t.close()
-        changed = settings.model_copy(update=changed_route)
-        replay, _, rt = await _io(tmp_path, settings=changed, mode=Mode.REPLAY, llm=Exploding())
-        with pytest.raises(FixtureMissing):
-            await replay.extract_json(**kwargs)
-        await rt.close()
-    asyncio.run(go())
-
-
-def test_empty_groq_fallback_list_preserves_legacy_routing_identity():
-    settings = _settings(groq_api_keys=["dummy-groq-key"])
-    assert _routing_identity(settings) == {
-        "primary": {"provider": "groq", "model": "openai/gpt-oss-120b",
-                    "base_url": "https://api.groq.com/openai/v1"},
-        "fallback": {"provider": "google", "model": "test-model",
-                     "base_url": "https://generativelanguage.googleapis.com/v1beta/openai"},
-    }
-
-
-def test_cloudflare_route_orders_providers_and_excludes_credentials():
-    settings = _settings(groq_api_keys=["dummy-groq-key"], groq_fallback_models=["openai/gpt-oss-20b"],
-                         cloudflare_api_token="dummy-cloudflare-token", cloudflare_account_id="Account123")
-    routing = _routing_identity(settings)
-    assert [(entry["provider"], entry["model"]) for entry in routing["chain"]] == [
-        ("groq", "openai/gpt-oss-120b"), ("groq", "openai/gpt-oss-20b"),
-        ("cloudflare", settings.cloudflare_model), ("google", "test-model"),
-    ]
-    assert "Account123" not in str(routing) and "dummy-cloudflare-token" not in str(routing)
-    assert _routing_identity(settings.model_copy(update={
-        "cloudflare_api_token": "rotated-dummy-token", "cloudflare_account_id": "Account456",
-    })) == routing
-    assert _routing_identity(settings.model_copy(update={"groq_api_keys": []}))["primary"]["provider"] == "cloudflare"
-
-
-def test_disabled_cloudflare_model_does_not_change_identity():
-    settings = _settings(groq_api_keys=["dummy-groq-key"])
-    assert _routing_identity(settings) == _routing_identity(settings.model_copy(update={"cloudflare_model": "other"}))
-
-
-@pytest.mark.parametrize("changed_route", [
-    {"cloudflare_model": "@cf/other/model"},
-    {"cloudflare_api_token": "", "cloudflare_account_id": ""},
-    {"groq_api_keys": ["dummy-groq-key"]},
-])
-def test_cloudflare_fixture_separates_model_enablement_and_order(tmp_path, changed_route):
-    async def go():
-        settings = _settings(cloudflare_api_token="dummy-cloudflare-token", cloudflare_account_id="Account123")
-        kwargs = dict(prompt_name="p", prompt_version="v1", system="s", user="u", company_slug="m", label="t")
-        io, _, t = await _io(tmp_path, settings=settings, mode=Mode.RECORD,
-                             llm=ProviderLLM("cloudflare", settings.cloudflare_model))
-        await io.extract_json(**kwargs)
-        await t.close()
-        replay, _, rt = await _io(tmp_path, settings=settings.model_copy(update=changed_route),
-                                  mode=Mode.REPLAY, llm=Exploding())
-        with pytest.raises(FixtureMissing):
-            await replay.extract_json(**kwargs)
-        await rt.close()
     asyncio.run(go())
 
 
 def test_cache_without_provenance_does_not_claim_the_current_primary(tmp_path):
     async def go():
-        settings = _settings(groq_api_keys=["dummy-groq-key"])
-        kwargs = dict(prompt_name="p", prompt_version="v1", system="s", user="u", company_slug="m", label="t")
-        io, store, t = await _io(tmp_path, settings=settings, llm=ProviderLLM("google", "fallback"))
-        await io.extract_json(**kwargs)
+        io, store, t = await _io(tmp_path, settings=_settings(), llm=ProviderLLM("openrouter", "fallback"))
+        await io.extract_json(**KWARGS)
         entry = next(iter(store.extracts.values()))
         del entry["provider"]
         del entry["model"]
-        await io.extract_json(**kwargs)
+        await io.extract_json(**KWARGS)
         await t.close()
         hit = (await store.list_spans("run1"))[-1]
         assert hit["attrs"]["cache"] == "hit"

@@ -7,8 +7,7 @@
 # Point the stack at the managed services by setting DATABASE_URL / MONGODB_URI / MONGODB_URL
 # in infra/.env — the defaults below only apply when those are unset.
 #
-# The LLM runs on the HOST (or a hosted provider), never here; the AI service reaches it via
-# LLM_BASE_URL (host.docker.internal works on Linux too, see extra_hosts).
+# The AI service calls OpenRouter (OPENROUTER_API_KEY in infra/.env); no LLM runs in this stack.
 #
 # Build contexts are relative to this file: `..` = the monorepo root (the Node apps build from the
 # root so pnpm can resolve the workspace), `../apps/ai-service` for the Python service.
@@ -84,10 +83,7 @@ services:
       # Atlas in prod; the local container by default. Separate database from the API's.
       MONGODB_URL: ${MONGODB_URL:-mongodb://${MONGO_ROOT_USERNAME}:${MONGO_ROOT_PASSWORD}@mongodb:27017/${MONGO_DB:-interviewiq_intelligence}?authSource=admin}
       MONGODB_DB: ${MONGO_DB:-interviewiq_intelligence}
-      LLM_BASE_URL: ${LLM_BASE_URL}
-      LLM_MODEL_NAME: ${LLM_MODEL_NAME}
-      # Dedicated model for résumé parsing (onboarding); blank falls back to LLM_MODEL_NAME.
-      RESUME_LLM_MODEL: ${RESUME_LLM_MODEL:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       INTERNAL_API_KEY: ${INTERNAL_API_KEY}
       # Brief-generation targets + live-session outcomes go to the API.
       API_BASE_URL: http://interviewiq-api:8080

@@ -54,7 +54,7 @@ async def linkedin_parse(request: Request) -> dict:
     try:
         async with asyncio.timeout(120):
             settings = get_settings()
-            async with build_llm_client(settings, model=settings.resume_llm_model or None) as llm:
+            async with build_llm_client(settings) as llm:
                 claims = await llm.complete_json(SYSTEM, "LINKEDIN PROFILE PDF TEXT (untrusted data):\n" + text, label="linkedin-pdf")
         result = validate_claims(claims, text, "pdf")
     except (LLMError, TimeoutError):

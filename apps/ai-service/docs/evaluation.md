@@ -122,9 +122,9 @@ See step 8. Topics come from the synthesis topic gaps. A topic with nothing foun
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `EVALUATION_MODEL` | `deepseek/deepseek-v4.1-flash-1017` in code; `anthropic/claude-haiku-5.5` in `.env.example` (owner decision 2026-10-18) | Model for grader A and synthesis |
-| `EVALUATION_MODEL_B` | unset (uses `EVALUATION_MODEL`); `openai/gpt-6-luna` in `.env.example` | Model for grader B: a second model family so A and B are independent |
-| `EVALUATION_TIEBREAK_MODEL` | unset (uses `EVALUATION_MODEL`); `anthropic/claude-sonnet-5.5` in `.env.example` | Model for grader C (only on disagreements) and dispute re-checks |
+| `EVALUATION_MODEL` | `deepseek/deepseek-v4.1-flash-1017` (code and `.env.example`) | Model for grader A and synthesis |
+| `EVALUATION_MODEL_B` | `minimax/minimax-m3.1-flash` (code and `.env.example`) | Model for grader B: a second model family so A and B are independent |
+| `EVALUATION_TIEBREAK_MODEL` | `anthropic/claude-haiku-5.5` (code and `.env.example`) | Model for grader C (only on disagreements) and dispute re-checks |
 | `EVALUATION_TIMEOUT_S` | 90 | Timeout of one LLM call |
 | `EVALUATION_MAX_PARALLEL_RUNS` | 2 | Runs grading at once; others wait, still "running" |
 | `EVALUATION_RUN_TIMEOUT_SECONDS` | 1200 | Whole-run time box |

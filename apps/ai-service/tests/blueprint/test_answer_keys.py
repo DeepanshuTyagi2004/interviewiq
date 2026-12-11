@@ -136,6 +136,6 @@ def test_dsa_keys_get_a_reviewer_pass_and_only_reviewed_keys_are_cached(bank):
     assert key["reviewed"] and key["approaches"][1]["time_complexity"] == "O(n)" and len(saved) == 1
     # A review that can't run leaves the key unreviewed and uncached.
     p2 = dsa_doc("sum-unreviewed")
-    failing = FakeLLM({"answer_key:sum-unreviewed:review": LLMError("Research LLM failed (groq:http_400)"), "answer_key": dsa_key_reply()})
+    failing = FakeLLM({"answer_key:sum-unreviewed:review": LLMError("LLM failed (model). Last error: HTTP 400"), "answer_key": dsa_key_reply()})
     key2, hit = asyncio.run(K.key_for(failing, MemoryTrace(), p2, _Settings(), bypass_cache=False))
     assert not key2.get("reviewed") and not hit and len(saved) == 1

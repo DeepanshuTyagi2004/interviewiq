@@ -24,11 +24,7 @@ def test_research_mode_must_be_known(monkeypatch):
 @pytest.mark.parametrize("name,value", [
     ("RESEARCH_LLM_DEADLINE_SECONDS", "0"),
     ("RESEARCH_OPERATION_TIMEOUT_SECONDS", "nan"),
-    ("RESEARCH_GROQ_STAGE_SECONDS", "-1"),
-    ("RESEARCH_GOOGLE_TIMEOUT_SECONDS", "inf"),
     ("RESEARCH_MAX_OUTPUT_TOKENS", "0"),
-    ("RESEARCH_GROQ_TPM", "0"),
-    ("RESEARCH_GROQ_RPM", "0"),
     ("RESEARCH_CHUNK_CHARS", "999"),
     ("RESEARCH_MAX_CHUNKS", "0"),
 ])

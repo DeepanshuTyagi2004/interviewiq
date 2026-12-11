@@ -30,7 +30,7 @@ from app.profile_scoring.models import (
 logger = logging.getLogger(__name__)
 
 # Web fallback for unknown companies: how many search results the extractor sees, and how much of each.
-# Small enough that prompt + answer fit Groq's per-minute token budget (else it skips to slower fallbacks).
+# Small enough to keep the prompt and the model's answer cheap and quick.
 MAX_WEB_RESULTS = 6
 WEB_RESULT_CHARS = 1800
 COMPANY_MAX_OUTPUT_TOKENS = 1024
@@ -302,7 +302,7 @@ async def _company_from_web(llm: LLMClient, exa: ExaClient, name: str, *, max_re
 
 
 def _identity(llm: LLMClient) -> dict:
-    """Provider/model for the response: a routed client (Groq-first) reports its primary model."""
+    """Provider/model for the response: a client with fallback models reports its primary model."""
     identity = llm.routing_identity
     primary = identity.get("primary")
     return primary if isinstance(primary, dict) and primary.get("model") else identity

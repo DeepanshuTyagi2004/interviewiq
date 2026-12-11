@@ -169,7 +169,7 @@ async def cmd_run(args: argparse.Namespace) -> int:
 
 
 CANDIDATE_MODEL = "deepseek/deepseek-v4.1-flash-1017"
-JUDGE_MODEL = "anthropic/claude-sonnet-5.5"
+JUDGE_MODEL = "deepseek/deepseek-v4.1-flash-1017"
 
 
 def prepare_persona(spec: dict[str, Any], blueprint: dict[str, Any], context: dict[str, Any], profile: dict[str, Any],

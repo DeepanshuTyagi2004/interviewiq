@@ -112,7 +112,7 @@ def realism_or_none(build, view: dict, seed: int) -> tuple[R.Realism | None, dic
 
 
 def shared_llm(settings: Settings):
-    """One client for every run, so the per-key quota ledger is shared (free-tier Groq)."""
+    """One client for every run, so the connection pool is shared."""
     global _LLM
     if _LLM is None:
         _LLM = build_blueprint_llm(settings)
@@ -200,7 +200,7 @@ _SLOTS_SIZE = 0
 
 def _slots(settings: Settings) -> asyncio.Semaphore:
     """Runs executing at once (the rest wait their turn, still "running" with every step pending): a
-    few runs at full speed beat many runs crawling on the shared free-tier quota."""
+    few runs at full speed beat many runs crawling on the shared rate limit."""
     global _SLOTS, _SLOTS_SIZE
     if _SLOTS is None or _SLOTS_SIZE != settings.blueprint_max_parallel_runs:
         _SLOTS, _SLOTS_SIZE = asyncio.Semaphore(settings.blueprint_max_parallel_runs), settings.blueprint_max_parallel_runs

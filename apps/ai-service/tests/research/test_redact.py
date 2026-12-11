@@ -27,29 +27,18 @@ def test_tuples_become_lists_and_input_is_not_mutated():
     assert original == {"t": ("exa-secret-123", 1)}
 
 
-def test_secrets_from_settings_names_each_llm_key_and_skips_short_values(monkeypatch):
+def test_secrets_from_settings_names_each_key_and_skips_short_values(monkeypatch):
     monkeypatch.setenv("EXA_API_KEY", "exa-long-key")
-    monkeypatch.setenv("LLM_API_KEY", "key-one-long,key-two-long")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or-long-key")
     monkeypatch.setenv("INTERNAL_API_KEY", "x")  # too short to redact safely: matching "x" would shred text
     names = secrets_from_settings(Settings(_env_file=None))
-    assert names == {"EXA_API_KEY": "exa-long-key", "LLM_API_KEY#0": "key-one-long", "LLM_API_KEY#1": "key-two-long"}
+    assert names == {"EXA_API_KEY": "exa-long-key", "OPENROUTER_API_KEY": "or-long-key"}
 
 
-def test_groq_keys_redacted_in_nested_payloads_and_errors():
-    settings = Settings(_env_file=None, GROQ_API_KEY="dummy-groq-one,dummy-groq-two")
-    secrets = secrets_from_settings(settings)
-    payload = {"error": "failed dummy-groq-one", "output": [{"content": "dummy-groq-two"}]}
-    assert redact(payload, secrets) == {
-        "error": "failed «redacted:GROQ_API_KEY#0»",
-        "output": [{"content": "«redacted:GROQ_API_KEY#1»"}],
-    }
-
-
-def test_cloudflare_token_redacted_in_nested_payloads_and_errors():
-    settings = Settings(_env_file=None, CLOUDFLARE_API_TOKEN="dummy-cloudflare-token",
-                        CLOUDFLARE_ACCOUNT_ID="Account123")
-    payload = {"error": "failed dummy-cloudflare-token", "output": [{"content": "dummy-cloudflare-token"}]}
+def test_openrouter_key_redacted_in_nested_payloads_and_errors():
+    settings = Settings(_env_file=None, OPENROUTER_API_KEY="dummy-openrouter-key")
+    payload = {"error": "failed dummy-openrouter-key", "output": [{"content": "dummy-openrouter-key"}]}
     assert redact(payload, secrets_from_settings(settings)) == {
-        "error": "failed «redacted:CLOUDFLARE_API_TOKEN»",
-        "output": [{"content": "«redacted:CLOUDFLARE_API_TOKEN»"}],
+        "error": "failed «redacted:OPENROUTER_API_KEY»",
+        "output": [{"content": "«redacted:OPENROUTER_API_KEY»"}],
     }

@@ -1,6 +1,6 @@
 """Quick-screen judge on Jev: one score question per rubric dimension (condensed from scripts/judge_blueprints.py).
 
-A cheap triage next to the Gemini judge, never a replacement: it gives no walkthroughs and no defects.
+A cheap triage next to the full blueprint judge in scripts/judge_blueprints.py, never a replacement: it gives no walkthroughs and no defects.
 The rubric is a PRODUCT IP draft; these levels condense its anchors and add no new criteria."""
 from __future__ import annotations
 

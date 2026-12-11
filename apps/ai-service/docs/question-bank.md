@@ -74,9 +74,9 @@ memory limits, wall-clock timeout) in `app/questions/content/sandbox.py`.
   and `GET /questions/stats`. The API proxies all of these under `/api/v1/intelligence/questions`
   (admin), and the Intelligence → Problem bank tab drives them.
 
-Settings: `QUESTION_CONTENT_CONCURRENCY` (4), `QUESTION_CONTENT_MAX_OUTPUT_TOKENS` (6000),
-`QUESTION_CONTENT_DEADLINE_SECONDS` (150), `QUESTION_CONTENT_GROQ_STAGE_SECONDS` (90),
-`QUESTION_CONTENT_SANDBOX_TIMEOUT_SECONDS` (10). The client is Groq first, like research.
+Settings: `QUESTION_CONTENT_CONCURRENCY` (6), `QUESTION_CONTENT_MAX_OUTPUT_TOKENS` (5500),
+`QUESTION_CONTENT_GROUNDED_MAX_OUTPUT_TOKENS` (2600),
+`QUESTION_CONTENT_DEADLINE_SECONDS` (150), `QUESTION_CONTENT_SANDBOX_TIMEOUT_SECONDS` (10). The client is OpenRouter on the smart tier.
 
 ## Changing the prompts
 

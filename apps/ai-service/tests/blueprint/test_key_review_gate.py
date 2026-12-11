@@ -100,7 +100,7 @@ def test_stage_error_keeps_unreviewed(bank, monkeypatch):
                 await asyncio.sleep(0.3)
             return await super().complete_full(system, user, label=label)
 
-    llm = Delayed({"answer_key:sum-err:review": LLMError("Research LLM failed (groq:http_400)"),
+    llm = Delayed({"answer_key:sum-err:review": LLMError("LLM failed (model). Last error: HTTP 400"),
                    "answer_key": dsa_key_reply()})
     key, hit = asyncio.run(K.key_for(llm, MemoryTrace(), dsa_doc("sum-err"), _Settings(), bypass_cache=False))
     assert not key.get("reviewed") and not hit and len(bank) == 0

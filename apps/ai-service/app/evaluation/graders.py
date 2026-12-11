@@ -60,13 +60,14 @@ class RecheckOut(BaseModel):
 
 
 # Grading calls take the provider's default routing with structured outputs required: the talker's price cap (PROVIDER_ROUTING) would
-# exclude the Claude and GPT models used here. Both families list structured_outputs on OpenRouter, so json_schema works.
+# exclude some of the grading models. Every default grading model (DeepSeek V4.1 Flash for A, MiniMax M3.1 Flash for B, Haiku 5.5 for the
+# tiebreak) lists structured_outputs on OpenRouter, so json_schema works.
 EVAL_ROUTING: dict[str, Any] = {"require_parameters": True, "allow_fallbacks": True, "data_collection": "deny"}
 
 
 def build_eval_chats(settings, http_client: httpx.AsyncClient | None = None) -> tuple[OpenRouterChat, OpenRouterChat, OpenRouterChat]:
     """Chats for graders A, B (its own model family when EVALUATION_MODEL_B is set) and the tiebreak C (its model may differ).
-    No temperature is sent: the current grading models (Claude Haiku/Sonnet 5.5, GPT-6 Luna) reject it, and OpenRouter then finds no
+    No temperature is sent: the current grading models reject it, and OpenRouter then finds no
     endpoint (checked live 2026-10-18). A and B differ by model family instead."""
     def chat(model: str) -> OpenRouterChat:
         return OpenRouterChat(api_key=settings.openrouter_api_key, base_url=settings.openrouter_base_url, model=model,
@@ -92,6 +93,7 @@ class UsageMeter:
 
     def __init__(self) -> None:
         self.by_label: dict[str, dict[str, Any]] = {}
+        self.by_model: dict[str, dict[str, int]] = {}   # first-seen order; doc() emits it as a list of rows
 
     def add(self, label: str, model: str | None, usage: Any) -> None:
         usage = usage if isinstance(usage, dict) else {}
@@ -102,6 +104,10 @@ class UsageMeter:
         row["cached_tokens"] += _tokens(usage, "prompt_tokens_details", "cached_tokens")
         row["completion_tokens"] += _tokens(usage, "completion_tokens")
         row["reasoning_tokens"] += _tokens(usage, "completion_tokens_details", "reasoning_tokens")
+        per_model = self.by_model.setdefault(model or "unknown", {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0})
+        per_model["calls"] += 1
+        per_model["prompt_tokens"] += _tokens(usage, "prompt_tokens")
+        per_model["completion_tokens"] += _tokens(usage, "completion_tokens")
         cost = usage.get("cost")
         row["cost"] = round(row["cost"] + (float(cost) if isinstance(cost, (int, float)) else 0.0), 6)
 
@@ -111,7 +117,8 @@ class UsageMeter:
     def doc(self) -> dict[str, Any]:
         total = {k: sum(r[k] for r in self.by_label.values()) for k in ("calls", "prompt_tokens", "cached_tokens", "completion_tokens", "reasoning_tokens")}
         total["cost"] = round(sum(r["cost"] for r in self.by_label.values()), 6)
-        return {"graders": {k: dict(v) for k, v in sorted(self.by_label.items())}, "total": total}
+        return {"graders": {k: dict(v) for k, v in sorted(self.by_label.items())}, "total": total,
+                "by_model": [{"model": k, **v} for k, v in self.by_model.items()]}
 
 
 class MeteredChat:

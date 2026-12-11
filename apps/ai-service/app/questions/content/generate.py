@@ -1,7 +1,7 @@
 """Content generation over the question index (`docs/question-bank.md`).
 
 For each record whose content hash (index facts + CONTENT_VERSION) is stale: build the round prompt,
-call the Groq-first client, validate strictly, and for DSA **prove the problem correct** before it is
+call the OpenRouter client, validate strictly, and for DSA **prove the problem correct** before it is
 usable (`verify_dsa`): an optimal and an independent brute-force solution are executed on every
 example and hidden test and must agree, the model's example outputs must equal what they produce, and
 hidden-test expectations are *computed* from them rather than trusted. A failed check goes back to
@@ -38,15 +38,15 @@ def _stamp() -> str:
 
 
 def build_content_llm_client(settings: Settings, *, grounded: bool = False):
-    """Groq first with a content-sized output budget; falls back like research does. Grounded problems need
-    far less output, and the quota ledger reserves prompt + this budget per call, so the small budget is what
-    lets several calls fit in each key's per-minute allowance."""
-    from app.llm.research_client import ResearchLLMClient
+    """OpenRouter smart tier with a content-sized output budget. Grounded problems need far less output, so
+    they get the smaller cap."""
+    from app.llm.client import build_task_llm_client
 
-    return ResearchLLMClient(settings, deadline_seconds=settings.question_content_deadline_seconds,
-                             groq_stage_seconds=settings.question_content_groq_stage_seconds,
-                             max_output_tokens=(settings.question_content_grounded_max_output_tokens if grounded
-                                                else settings.question_content_max_output_tokens), tier="smart")
+    return build_task_llm_client(
+        settings, "smart",
+        max_output_tokens=(settings.question_content_grounded_max_output_tokens if grounded
+                           else settings.question_content_max_output_tokens),
+        deadline_seconds=settings.question_content_deadline_seconds)
 
 
 def _union(a: list[str], b: list[str]) -> list[str]:
@@ -153,7 +153,7 @@ async def verify_dsa(dsa: DsaContent, settings: Settings, *, ground_truth: bool 
 
 # ---------------------------------------------------------------- LLM calls
 
-_QUOTA_MARKERS = ("no_eligible_providers", "quota", "rate limit", "429")
+_QUOTA_MARKERS = ("quota", "rate limit", "429")
 
 
 def _is_quota(exc: Exception) -> bool:
@@ -162,7 +162,7 @@ def _is_quota(exc: Exception) -> bool:
 
 
 async def _complete_waiting_for_quota(llm, user_prompt: str, slug: str, settings: Settings, label: str = "content"):
-    """Free-tier keys run out of per-minute quota under load. That is a wait, not a failure: back off
+    """A key can hit its per-minute rate limit under load. That is a wait, not a failure: back off
     and retry (bounded), so a run spends its time generating instead of marking items failed."""
     attempts = settings.question_content_quota_retries
     for attempt in range(attempts + 1):

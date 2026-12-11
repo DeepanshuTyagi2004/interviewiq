@@ -61,46 +61,11 @@ def _endpoint_identity(url: str) -> str:
 
 
 def _routing_identity(settings: Settings) -> dict:
-    """Construct from configuration so replay (which has no live client) hashes identically. A configured
-    Gemini key answers first, so it leads the identity; without it every identity is unchanged."""
-    base = _chain_identity(settings)
-    if (getattr(settings, "openrouter_api_key", "") or "").strip():
-        # OpenRouter answers first and Gemini is skipped (ResearchLLMClient, tier "fast" for research).
-        openrouter = {"provider": "openrouter", "model": settings.llm_fast_model,
-                      "fallback_models": list(settings.llm_fallback_models),
-                      "base_url": _endpoint_identity(settings.openrouter_base_url)}
-        return {"primary": openrouter, "fallback_route": base}
-    if getattr(settings, "gemini_api_keys", None):
-        gemini = {"provider": "gemini", "model": settings.gemini_model,
-                  "base_url": _endpoint_identity(settings.gemini_base_url)}
-        return {"primary": gemini, "fallback_route": base}
-    return base
-
-
-def _chain_identity(settings: Settings) -> dict:
-    fallback = {
-        "provider": "google" if urlsplit(settings.llm_base_url).hostname == "generativelanguage.googleapis.com"
-        else "openai-compatible",
-        "model": settings.llm_model,
-        "base_url": _endpoint_identity(settings.llm_base_url),
-    }
-    if settings.cloudflare_api_token and settings.cloudflare_account_id:
-        # Explicit order, with no account-scoped endpoint or credential in persisted identities.
-        chain = []
-        if settings.groq_api_keys:
-            for model in dict.fromkeys([settings.groq_model, *settings.groq_fallback_models]):
-                chain.append({"provider": "groq", "model": model,
-                              "base_url": _endpoint_identity(settings.groq_base_url)})
-        chain.extend([{"provider": "cloudflare", "model": settings.cloudflare_model}, fallback])
-        return {"primary": chain[0], "chain": chain}
-    if not settings.groq_api_keys:
-        return {"primary": fallback}
-    routing = {"primary": {"provider": "groq", "model": settings.groq_model,
-                           "base_url": _endpoint_identity(settings.groq_base_url)}, "fallback": fallback}
-    # Preserve existing cache/fixture identities when the optional model chain is unset.
-    if settings.groq_fallback_models:
-        routing["groq_fallback_models"] = list(settings.groq_fallback_models)
-    return routing
+    """Construct from configuration so replay (which has no live client) hashes identically. Research
+    runs on OpenRouter's fast tier; keys and URL credentials never enter the identity."""
+    return {"primary": {"provider": "openrouter", "model": settings.llm_fast_model,
+                        "fallback_models": list(settings.llm_fallback_models),
+                        "base_url": _endpoint_identity(settings.openrouter_base_url)}}
 
 
 class _ClaimsEnvelope(BaseModel):
@@ -192,9 +157,6 @@ class ResearchIO:
         key = extract_key(prompt_name, prompt_version, system, user, routing)
         request = {"model": model, "prompt_name": prompt_name, "prompt_version": prompt_version,
                    "system": system, "user": user}
-        routed = bool(self._settings.groq_api_keys or self._settings.cloudflare_api_token)
-        if routed:
-            request["routing"] = routing
         async with self._tracer.span("llm", f"{prompt_name}@{prompt_version}", input=request,
                                      attrs={"model": model, "provider": provider, "prompt_name": prompt_name,
                                             "prompt_version": prompt_version, "mode": self._mode.value,
@@ -232,10 +194,9 @@ class ResearchIO:
                 if self._mode is Mode.RECORD:
                     sp.set_attrs(recorded_to=str(self._fixtures.write(company_slug, "llm", request, response)))
             usage = response.get("usage") or {}
-            # Legacy Google-only fixtures predate response provenance; their request fixes the model.
-            # Routed fixtures without provenance cannot tell us which fallback answered.
-            actual_provider = response.get("provider") or ("unknown" if routed else provider)
-            actual_model = response.get("model") or ("unknown" if routed else model)
+            # A response without provenance cannot tell us which backup model answered.
+            actual_provider = response.get("provider") or "unknown"
+            actual_model = response.get("model") or "unknown"
             response = {**response, "provider": actual_provider, "model": actual_model}
             sp.set_attrs(cache="miss", provider=actual_provider, model=actual_model,
                          tokens_in=usage.get("prompt_tokens"), tokens_out=usage.get("completion_tokens"),

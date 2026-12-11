@@ -24,7 +24,7 @@ The interview prep phase (spec `docs/superpowers/specs/2026-10-07-interview-blue
 
 ## Side Effects
 
-- LLM calls (Gemini first when `GEMINI_API_KEY` is set, then the Groq free-tier chain), with schema validation and one repair round.
+- LLM calls (OpenRouter, smart tier), with schema validation and one repair round.
 - Writes `blueprint_runs`, `interview_blueprints` and `answer_keys` in MongoDB; reads the problem bank.
 - DSA reference solutions are executed in the sandbox from `app/questions/content/sandbox.py`.
 

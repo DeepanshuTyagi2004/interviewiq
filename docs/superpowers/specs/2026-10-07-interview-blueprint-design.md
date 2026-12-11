@@ -304,11 +304,10 @@ liveAvailable: boolean                                                        //
 
 Admin routes are in §10.
 
-**The LLM client:** the routed `ResearchLLMClient`: Gemini first when `GEMINI_API_KEY` is set (a paid key,
-`gemini-3.8-flash`, its own output budget; revised 2026-10-08 after Groq's free tier timed runs out), then the
-Groq-first free-tier chain with quota-aware waits. Settings:
-- `BLUEPRINT_MAX_OUTPUT_TOKENS`
-- `BLUEPRINT_DEADLINE_SECONDS` (300; Gemini gets 60% of it)
+**The LLM client (routing updated 2026-12-11):** OpenRouter only, on the smart tier (`LLM_SMART_MODEL`) with
+`LLM_FALLBACK_MODELS` as the backup. Settings:
+- `BLUEPRINT_OPENROUTER_MAX_OUTPUT_TOKENS`
+- `BLUEPRINT_DEADLINE_SECONDS` (300, one call including its backup model)
 - `BLUEPRINT_CONCURRENCY` (default 4)
 - `BLUEPRINT_RUN_TIMEOUT_SECONDS` (900)
 

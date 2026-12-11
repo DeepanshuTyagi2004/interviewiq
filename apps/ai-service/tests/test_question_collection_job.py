@@ -15,8 +15,6 @@ def _settings():
     from app.config import Settings
     import os
     os.environ.setdefault("EXA_API_KEY", "x")
-    os.environ.setdefault("LLM_API_KEY", "x")
-    os.environ.setdefault("LLM_MODEL_NAME", "m")
     os.environ.setdefault("MONGODB_URL", "mongodb://x")
     os.environ.setdefault("INTERNAL_API_KEY", "x")
     return Settings()

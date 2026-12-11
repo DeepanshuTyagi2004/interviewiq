@@ -2,28 +2,26 @@
 
 ## Overview
 
-LLM client layer. Callers depend on the abstract `LLMClient`; provider clients plug in behind it. With `OPENROUTER_API_KEY` set (the default since 2026-12-02), every non-live call goes to OpenRouter first on a tier model: `LLM_FAST_MODEL` for resume and LinkedIn parsing, research, briefs and question labels; `LLM_SMART_MODEL` for blueprints, question content and profile scoring. OpenRouter itself retries `LLM_FALLBACK_MODELS` in order. Gemini is then skipped; Groq, Cloudflare and Google AI Studio remain fallbacks only when their keys are set. Without OpenRouter, routed calls go Gemini first when `GEMINI_API_KEY` is set, then Groq models, then Cloudflare Workers AI, then Google AI Studio. The Decisions API client serves the decision gates.
+LLM client layer. OpenRouter is the only provider: one transport (`OpenRouterClient`), selected by tier. `LLM_FAST_MODEL` serves resume and LinkedIn parsing, research, briefs and question labels. `LLM_SMART_MODEL` serves blueprints, question content and profile scoring. Both default to `deepseek/deepseek-v4.1-flash-1017`. OpenRouter retries `LLM_FALLBACK_MODELS` in order (default `anthropic/claude-haiku-5.5`) when the tier model errors or is down. No `reasoning` field is sent on the fast and smart tiers. Each task builds its client with its own output cap and deadline (see below). Grading and the live interviewer use their own models through `OpenRouterChat` (`EVALUATION_*`, `INTERVIEWER_*`). The Decisions API client serves the decision gates.
+
+Per-task caps and deadlines (`build_task_llm_client`): research `RESEARCH_MAX_OUTPUT_TOKENS` and `RESEARCH_LLM_DEADLINE_SECONDS`; profile scoring `PROFILE_SCORING_MAX_OUTPUT_TOKENS` and `PROFILE_SCORING_LLM_DEADLINE_SECONDS`; resume `RESUME_MAX_OUTPUT_TOKENS` (8192) and `RESUME_DEADLINE_SECONDS` (110); question content `QUESTION_CONTENT_MAX_OUTPUT_TOKENS`, `QUESTION_CONTENT_GROUNDED_MAX_OUTPUT_TOKENS` and `QUESTION_CONTENT_DEADLINE_SECONDS`; blueprint `BLUEPRINT_OPENROUTER_MAX_OUTPUT_TOKENS` and `BLUEPRINT_DEADLINE_SECONDS`.
 
 ## Interface
 
-- `client.py`: `LLMClient`, `LLMResult`, `LLMError`, `parse_json()`, `extract_thought()`, `gather_capped()`, factories `build_llm_client()`, `build_research_llm_client()`, `build_profile_scoring_llm_client()`, `build_resume_llm_client()`.
-- `openrouter_client.py`: `OpenRouterClient` (tier model, OpenRouter `models` fallback, 400/401/402/403/404 fail at once); `build_task_llm_client()` in `client.py`.
-- `gemini_client.py`: `GeminiClient`; `research_client.py`: `ResearchLLMClient` (deadline-bounded routing); `research_google.py`: `ResearchGoogleClient`; `cloudflare_client.py`: `CloudflareLLMClient`; `chain.py`: `FallbackLLMClient`.
-- `research_quota.py`: `QuotaLedger`, `Reservation`.
+- `client.py`: `LLMClient` (base class of `OpenRouterClient`), `LLMResult`, `LLMError`, `parse_json()`, `extract_thought()`, `gather_capped()`, factories `build_task_llm_client()`, `build_llm_client()`, `build_research_llm_client()`, `build_profile_scoring_llm_client()`, `build_resume_llm_client()`.
+- `openrouter_client.py`: `OpenRouterClient` (tier model, OpenRouter `models` fallback, 400/401/402/403/404 fail at once).
 - `structured.py`: `complete_structured()`, validate-and-repair over `LLMClient`.
 - `decisions.py`: `DecisionsClient`, `Decision`, `DecisionsUnavailable`, `shared_decisions_client()`, `close_shared_decisions_client()`.
 
 ## Invariants
 
 - API keys are never logged and travel in headers, not URLs.
-- A 429 cools a key; a 401/403 quarantines it; a truncated or non-JSON reply gets at most one repair per model.
-- The research quota ledgers reserve before dispatch and are local to one client, not shared across replicas.
+- `LLMClient.complete_full` re-asks when OpenRouter answers HTTP 200 with no salvageable JSON, up to 6 attempts plus one per configured key. Callers such as blueprint `_complete` add their own transient retries, and the per-call deadline bounds the whole sequence. A 400/401/402/403/404 from OpenRouter (bad model id, bad key, exhausted balance) raises at once with no retry on the backup model.
 - The Decisions client has a circuit breaker (`BREAKER_FAILURES`, `BREAKER_OPEN_SECONDS`); failures raise `DecisionsUnavailable`; the gate layer (`app/gates/core.py`) turns any failure into an unknown verdict.
 
 ## Side Effects
 
-- HTTPS calls to Gemini, Groq, Cloudflare Workers AI, Google AI Studio and OpenRouter; these cost money or free-tier quota.
-- In-process cooldown and quota state.
+- HTTPS calls to OpenRouter; these cost money.
 
 ## Verification
 

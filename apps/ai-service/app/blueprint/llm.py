@@ -1,6 +1,6 @@
-"""Structured LLM calls for the blueprint stages: Gemini first when GEMINI_API_KEY is set, then the
-Groq-first free-tier chain with its quota waits; schema validation, one repair round with the exact
-errors, and a full trace record per call."""
+"""Structured LLM calls for the blueprint stages: the OpenRouter smart tier with a bounded quota wait and
+transient retries; schema validation, one repair round with the exact errors, and a full trace record
+per call."""
 from __future__ import annotations
 
 import asyncio
@@ -15,21 +15,20 @@ from app.llm.client import LLMError
 
 T = TypeVar("T", bound=BaseModel)
 
-_QUOTA_MARKERS = ("no_eligible_providers", "quota", "rate limit", "429")
+_QUOTA_MARKERS = ("quota", "rate limit", "429")
 # One bad reply (truncated or malformed JSON) or a dropped connection should not fail a whole prep run:
-# these are retried a few times with a short pause before the run gives up as `llm_unavailable`. A call
-# that ran out its whole deadline is quota starvation, not a glitch: retrying it only triples the wait.
-_TRANSIENT_MARKERS = ("invalid_json", "finish_reason_", "missing_content", "malformed_", "groq:timeout",
-                      "gemini:timeout", "transport_error", "http_5")
+# these are retried a few times with a short pause before the run gives up as `llm_unavailable`. The
+# texts are the ones LLMClient raises, matched lower-case. A deadline overrun is not a glitch, and a
+# fatal status (HTTP 402 and the other 4xx) matches nothing, so both are raised at once.
+_TRANSIENT_MARKERS = ("no salvageable json", "malformed body", "transport error", "http 5")
 
 
 def build_blueprint_llm(settings: Settings):
-    from app.llm.research_client import ResearchLLMClient
+    from app.llm.client import build_task_llm_client
 
-    return ResearchLLMClient(settings, deadline_seconds=settings.blueprint_deadline_seconds,
-                             groq_stage_seconds=settings.blueprint_groq_stage_seconds,
-                             max_output_tokens=settings.blueprint_max_output_tokens, tier="smart",
-                             openrouter_max_output_tokens=settings.blueprint_openrouter_max_output_tokens)
+    return build_task_llm_client(
+        settings, "smart", max_output_tokens=settings.blueprint_openrouter_max_output_tokens,
+        deadline_seconds=settings.blueprint_deadline_seconds)
 
 
 def _is_quota(exc: Exception) -> bool:
@@ -43,22 +42,15 @@ def _is_transient(exc: Exception) -> bool:
 
 
 async def _complete(llm, system: str, user: str, label: str, settings: Settings):
-    """One structured call with two independent retry budgets: quota waits (long pauses, the free tier
-    cooling down) and transient failures (short pauses, a bad reply or a dropped connection)."""
-    gemini_on = bool(getattr(settings, "gemini_api_keys", None))
+    """One structured call with two independent retry budgets: quota waits (long pauses while a rate limit
+    clears) and transient failures (short pauses, a bad reply or a dropped connection)."""
     quota_used = 0
     transient_left = settings.blueprint_transient_retries
+    quota_budget = min(settings.blueprint_quota_retries, 2)
     while True:
         try:
             return await llm.complete_full(system, user, label=label)
         except LLMError as exc:
-            # With Gemini answering, a quota failure is better retried soon (two waits); with Gemini out (credits
-            # used up, cooling or rejected) the free-tier chain is primary again and gets its full patience.
-            text = str(exc).lower()
-            gemini_out = any(m in text for m in ("gemini:http_402", "gemini:cooldown", "gemini:quarantined",
-                                                 "gemini:http_401", "gemini:http_403"))
-            quota_budget = settings.blueprint_quota_retries if (not gemini_on or gemini_out) \
-                else min(settings.blueprint_quota_retries, 2)
             if _is_quota(exc) and quota_used < quota_budget:
                 quota_used += 1
                 await asyncio.sleep(min(60.0, 15.0 * quota_used))
@@ -112,7 +104,7 @@ async def structured(llm, trace: RunTrace, stage: str, label: str, system: str, 
         trace.llm(stage, record)
         if not problems and parsed is not None:
             return parsed
-        # The excerpt stays small: prompt + output cap must fit one key's per-minute quota (RESEARCH_GROQ_TPM).
+        # The excerpt stays small: prompt + output cap keep the repair call cheap.
         prompt = (user + "\n\nYour previous reply failed these checks:\n" + "\n".join(f"- {p}" for p in problems)
                   + "\n\nPrevious reply (truncated):\n" + json.dumps(result.data, ensure_ascii=False)[:2500]
                   + "\n\nReturn the COMPLETE corrected JSON object in the same format.")

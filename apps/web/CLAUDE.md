@@ -18,7 +18,7 @@ AI-powered mock interview platform for software engineers. A voice-driven AI int
 
 1. **`apps/web`** (this app) — Next.js 16 App Router frontend. Student app + TPO admin panel + marketing. Server Components by default; Client only where needed.
 2. **`apps/api`** — Node.js 22+ / Express 5 / TypeScript backend (migrated from Spring Boot; same HTTP contract). Owns all domain logic, persistence, OAuth flows, integration collectors (GitHub, LeetCode), interview session orchestration.
-3. **`apps/ai-service`** — Python FastAPI service. All LLM orchestration (briefs, résumé parsing, interview prep, live interview agent).
+3. **`apps/ai-service`** — Python FastAPI service. All LLM orchestration (briefs, resume parsing, interview prep, live interview agent).
 4. **`packages/contracts`** — `openapi.yaml`, the source of truth for the web ↔ api ↔ ai-service boundaries; the web generates client types from it. **`infra/`** — docker-compose + env templates.
 
 Services still deploy and scale independently; the monorepo only shares tooling (pnpm workspaces + Turborepo), contracts, and history.
@@ -31,7 +31,7 @@ Services still deploy and scale independently; the monorepo only shares tooling 
 
 **Backend (`apps/api`):** Node.js / Express 5 / TypeScript. **Postgres (Supabase)** via Drizzle ORM for relational data (users, refresh tokens, companies/JDs, interview sessions, connections); **MongoDB (Atlas)** via the native driver for documents (candidate profiles, profile fragments, session outcomes). Local dev uses Postgres + Mongo containers.
 
-**AI service (`apps/ai-service`):** Python 3.11+, FastAPI, async, MongoDB (Atlas). LLM via OpenAI-compatible endpoints; LiveKit Agents + Deepgram for the voice interview.
+**AI service (`apps/ai-service`):** Python 3.11+, FastAPI, async, MongoDB (Atlas). LLM via OpenRouter only; LiveKit Agents + Deepgram for the voice interview.
 
 **Infra:** Vercel (web), Railway/Fly (api + ai-service), Supabase (Postgres), MongoDB Atlas, Docker Compose for the local stack. Sentry + PostHog for observability.
 
@@ -39,7 +39,7 @@ Services still deploy and scale independently; the monorepo only shares tooling 
 - Background job queue: in-process schedulers today (API + ai-service) vs a real queue later
 - Logging: pino (API) + stdlib logging (ai-service) → shipping target TBD
 - LeetCode data sourcing: scrape vs paste-in vs unofficial community API
-- Voice pipeline: stay with Deepgram+GPT+ElevenLabs vs OpenAI Realtime API (cost vs latency trade)
+- Voice pipeline: stay with the current separate pipeline (speech-to-text, OpenRouter LLM, speech output) vs OpenAI Realtime API (cost vs latency trade)
 
 ---
 
@@ -275,7 +275,7 @@ The API (`apps/api`) owns the **entire** Google OAuth handshake and the email + 
 These are pending and should be raised with the human, not chosen autonomously:
 
 - **LeetCode sourcing strategy** — scrape vs paste-in vs unofficial API (each has different code shape, pick one before writing the collector)
-- **Voice AI pipeline** — Deepgram+GPT-4o-mini+ElevenLabs (cheaper, more parts to break) vs OpenAI Realtime API (pricier, less plumbing)
+- **Voice AI pipeline** — the current separate pipeline of speech-to-text, OpenRouter LLM and speech output (cheaper, more parts to break) vs OpenAI Realtime API (pricier, less plumbing)
 - **Background job queue** — jobrunr vs Quartz vs Celery vs Temporal (current lean: jobrunr for simplicity)
 - **Auth provider** — NextAuth (full control, more setup) vs Clerk (hosted, faster, ~$25/mo at scale)
 - **Tutorial repo detection heuristic** — needs human review of false positives before shipping (this is high-leverage product IP)

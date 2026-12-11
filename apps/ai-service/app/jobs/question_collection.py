@@ -32,13 +32,12 @@ def _stamp() -> str:
 
 
 def build_llm_client(settings: Settings):
-    """Enrichment runs Groq first (GROQ_MODEL_NAME, then the fallbacks), like research and scoring; the
-    label output is small, so a modest budget keeps each call to a few seconds."""
-    from app.llm.research_client import ResearchLLMClient
+    """Enrichment uses the OpenRouter fast tier; the label output is small, so a modest budget keeps each
+    call to a few seconds."""
+    from app.llm.client import build_task_llm_client
 
-    return ResearchLLMClient(settings, deadline_seconds=settings.question_content_deadline_seconds,
-                             groq_stage_seconds=settings.question_content_groq_stage_seconds, max_output_tokens=1024,
-                             tier="fast")
+    return build_task_llm_client(settings, "fast", max_output_tokens=1024,
+                                 deadline_seconds=settings.question_content_deadline_seconds)
 
 
 async def _store(rec: QuestionRecord, settings: Settings, stamp: str) -> None:

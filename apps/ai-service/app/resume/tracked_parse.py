@@ -60,8 +60,7 @@ async def run_resume_parse(pdf_bytes: bytes, filename: str, run_id: str, setting
                       {"char_count": len(text), "text_preview": text[:_PREVIEW_CHARS]})
 
         # --- build the LLM request (deterministic) ---
-        model = (settings.llm_fast_model if settings.openrouter_api_key.strip()
-                 else settings.resume_llm_model or settings.llm_model)
+        model = settings.llm_fast_model
         user_prompt = build_parse_resume_prompt(text)
         RUNS.begin_step(run_id, "llm_request")
         RUNS.end_step(run_id, "llm_request", "ok",

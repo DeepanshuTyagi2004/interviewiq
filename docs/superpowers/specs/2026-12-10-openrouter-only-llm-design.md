@@ -1,6 +1,6 @@
 # OpenRouter-only LLM routing — design
 
-Date: 2026-12-10. Status: draft for owner review.
+Date: 2026-12-10. Status: approved by the owner on 2026-12-11, with Claude Haiku 5.5 in place of GPT-6 Luna (tie-break grader and backup model).
 
 ## Intent
 
@@ -72,7 +72,8 @@ and leaves one place to change models later.
 | Default model (fast and smart tiers) | `deepseek/deepseek-v4.1-flash-1017` |
 | Grader A | `deepseek/deepseek-v4.1-flash-1017` |
 | Grader B | `minimax/minimax-m3.1-flash` ($0.075 / $0.30; a different family; slow first token is fine for background grading) |
-| Tie-break grader | `deepseek/deepseek-v4.1-flash-1017` (Sonnet 5.5 dropped) |
+| Tie-break grader | `anthropic/claude-haiku-5.5` ($0.10 / $0.50; a third family; Sonnet 5.5 dropped; decided 2026-12-11) |
+| Backup model for the fast and smart tiers | `anthropic/claude-haiku-5.5` (replaces `openai/gpt-6-luna`, same price; decided 2026-12-11) |
 
 ## Model table (after the change)
 
@@ -80,10 +81,10 @@ and leaves one place to change models later.
 |---|---| --- | --- |
 | Resume, LinkedIn, research, briefs, question labels/enrich (fast tier) | `LLM_FAST_MODEL` | DeepSeek V4.1 Flash 1017 | same |
 | Prep/blueprint, question content, profile scoring (smart tier) | `LLM_SMART_MODEL` | DeepSeek V4.1 Flash 1017 | Haiku 5.5 |
-| OpenRouter backup model for both tiers | `LLM_FALLBACK_MODELS` | `openai/gpt-6-luna` | same |
+| OpenRouter backup model for both tiers | `LLM_FALLBACK_MODELS` | Haiku 5.5 | GPT-6 Luna |
 | Live talker, director, addressed/conduct/change checks | `INTERVIEWER_TALKER_MODEL`, `INTERVIEWER_DIRECTOR_MODEL` | DeepSeek V4.1 Flash 1017 | same |
 | Live latency-race fallback | `INTERVIEWER_FALLBACK_MODEL` | `z-ai/glm-5.3-flash` | same |
-| Grading A / B / tie-break | `EVALUATION_MODEL`, `_B`, `_TIEBREAK_MODEL` | DeepSeek / MiniMax M3.1 Flash / DeepSeek | Haiku / GPT-6 Luna / Sonnet 5.5 |
+| Grading A / B / tie-break | `EVALUATION_MODEL`, `_B`, `_TIEBREAK_MODEL` | DeepSeek / MiniMax M3.1 Flash / Haiku 5.5 | Haiku / GPT-6 Luna / Sonnet 5.5 |
 | Decision gates | `DECISIONS_MODEL` | `typesafe/jev-1.14` | same |
 | Blueprint judge (dev script) | `--model` default | DeepSeek V4.1 Flash 1017 | Gemini direct |
 | Rehearsal judge (dev script) | `JUDGE_MODEL` default | DeepSeek V4.1 Flash 1017 | Sonnet 5.5 |

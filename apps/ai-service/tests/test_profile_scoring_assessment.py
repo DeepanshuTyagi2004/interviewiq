@@ -193,7 +193,7 @@ def test_endpoint_is_internal_key_protected_and_uses_the_profile_scoring_client(
     result = http.post("/profile-scoring/assess", json=request_data(), headers={"X-Internal-Api-Key": "internal-test-secret"})
     assert result.status_code == 200
     assert result.json()["model"] == "fake-model"
-    assert options == [{}]  # Groq-first profile-scoring client, built once per request
+    assert options == [{}]  # profile-scoring client, built once per request
 
 
 def test_endpoint_hides_invalid_request_and_provider_output(client, caplog):

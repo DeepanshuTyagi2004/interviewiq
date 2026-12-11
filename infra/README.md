@@ -32,11 +32,10 @@ MONGODB_URL=mongodb+srv://<user>:<password>@<cluster>.mongodb.net/interviewiq_in
 The API enables TLS automatically for Supabase hosts (`DATABASE_SSL=auto`). Atlas needs the
 container's egress IP in its network access list.
 
-## The LLM runs on the HOST (or a hosted provider), not in Compose
+## The LLM is OpenRouter, not part of Compose
 
-The AI service reaches any OpenAI-compatible server via `LLM_BASE_URL`. From inside Docker,
-`127.0.0.1` is the container — use `http://host.docker.internal:1234` for a host-run server
-(LM Studio / llama.cpp / Ollama); `extra_hosts` makes that resolve on Linux too.
+The AI service calls OpenRouter for every LLM request. Set `OPENROUTER_API_KEY` in `infra/.env`;
+models and caps have defaults in `apps/ai-service/app/config.py`.
 
 ## Notes
 

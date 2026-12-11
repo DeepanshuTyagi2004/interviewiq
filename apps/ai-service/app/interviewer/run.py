@@ -273,7 +273,7 @@ class RunDeps:
     rules: Rules | None = None
     fallback_chat: Any = None            # raced against a slow talker model (see talker.py)
     pacing: Pacing | None = None
-    conduct_chat: Any = None             # the conduct check's chat; the director's when none is given
+    conduct_chat: Any = None             # the conduct check's chat; the talker's when none is given
     addressed_mode: str = "off"          # "off" | "shadow" | "on" (setting ADDRESSED_CHECK); off keeps today's behaviour with no model call
     # The short wait after the candidate's last word before their turn is committed, by phase (03bc5a6f: ten replies started on a mid-thought pause while
     # they thought aloud on the problem and were cut by their next word). The conversation parts keep the short wait; while a problem is current

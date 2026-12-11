@@ -173,6 +173,26 @@ def test_build_eval_chats():
     assert (a.temperature, b.temperature, c.temperature) == (None, None, None) and c.model == s.evaluation_model
 
 
+def test_default_graders_use_three_model_families(monkeypatch):
+    from app.config import Settings
+    for name in ("EVALUATION_MODEL", "EVALUATION_MODEL_B", "EVALUATION_TIEBREAK_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+    s = Settings(_env_file=None, OPENROUTER_API_KEY="test-key")
+    a, b, c = graders.build_eval_chats(s)
+    assert (a.model, b.model, c.model) == ("deepseek/deepseek-v4.1-flash-1017", "minimax/minimax-m3.1-flash", "anthropic/claude-haiku-5.5")
+
+
+def test_usage_doc_is_split_by_model():
+    meter = graders.UsageMeter()
+    meter.add("A", "x", {"prompt_tokens": 10, "completion_tokens": 5})
+    meter.add("B", "x", {"prompt_tokens": 20, "completion_tokens": 7})
+    meter.add("C", "y", {"prompt_tokens": 3, "completion_tokens": 1})
+    doc = meter.doc()
+    assert doc["by_model"] == [{"model": "x", "calls": 2, "prompt_tokens": 30, "completion_tokens": 12},
+                               {"model": "y", "calls": 1, "prompt_tokens": 3, "completion_tokens": 1}]
+    assert set(doc) == {"graders", "total", "by_model"}
+
+
 def test_trace_count_enforced_against_examples():
     p = part(reference={"title": "R", "content": {"examples": [{}, {}]}})
     short = run(grade_part(FakeChat([reply()] * 3), p, meta(), "A"))          # salvaged: a shorter trace is accepted

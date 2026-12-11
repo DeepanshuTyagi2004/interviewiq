@@ -10,7 +10,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 # Absolute path to the vendored seed data directory, resolved relative to this file.
@@ -18,8 +18,17 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 _DEFAULT_QUESTIONS_DATA_DIR = str(Path(__file__).resolve().parent / "questions" / "data")
 
 
+def _env_file() -> str | None:
+    """The `.env` to read, or None when dotenvx has encrypted it: that file holds ciphertext, and
+    `dotenvx run -- <command>` (what the package.json scripts do) puts the real values in the environment."""
+    try:
+        return None if "DOTENV_PUBLIC_KEY" in Path(".env").read_text(encoding="utf-8") else ".env"
+    except OSError:
+        return ".env"
+
+
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore", case_sensitive=False, hide_input_in_errors=True)
+    model_config = SettingsConfigDict(env_file=_env_file(), extra="ignore", case_sensitive=False, hide_input_in_errors=True)
 
     # --- Exa AI Search (brief generation source collection) ---
     # Replaced Perplexity 2026-06-21. Required key; never hardcoded.
@@ -70,102 +79,14 @@ class Settings(BaseSettings):
             return [d.strip() for d in s.split(",") if d.strip()]
         return v
 
-    # --- LLM (extract + aggregate). OpenAI-compatible endpoint; default is Google AI Studio (Gemma).
-    # Google AI Studio free tier for Gemma 4 31B: RPM 15 · RPD 1,500 · TPM unlimited. ---
-    # One or more Google AI Studio (Gemini API) keys, comma-separated. Same model on each, so the
-    # rate limits match — the client round-robins across them and rotates off any that 429s, giving
-    # ~N×RPM. A single key is just a one-element list (back-compatible).
-    # Optional since OpenRouter became the main provider (2026-12-02): with OPENROUTER_API_KEY set these are
-    # only a fallback, and the service starts without them.
-    llm_api_keys: Annotated[list[str], NoDecode] = Field(default_factory=list, alias="LLM_API_KEY")
-    llm_model: str = Field("", alias="LLM_MODEL_NAME")          # exact AI Studio id, e.g. gemma-3-27b-it
-
-    @field_validator("llm_api_keys", mode="before")
-    @classmethod
-    def _split_keys(cls, v):
-        # NoDecode → arrives as a raw string; accept comma-separated (trimmed, blanks dropped).
-        return [k.strip() for k in v.split(",") if k.strip()] if isinstance(v, str) else v
-    llm_base_url: str = Field(
-        "https://generativelanguage.googleapis.com/v1beta/openai", alias="LLM_BASE_URL",
-    )
-    # Dedicated model for résumé parsing (onboarding). Reuses the same keys/round-robin client, but
-    # lets résumé extraction run on a different Gemini Flash than briefs/questions. Empty → falls
-    # back to llm_model, so the service still starts and parses when this is unset.
-    resume_llm_model: str = Field("", alias="RESUME_LLM_MODEL")
-    # 120s, not 60: Gemma 4 31B always emits a <thought> preamble, so responses are slow (seen 12-31s)
-    # and the tail runs past 60s -> httpx ReadTimeout (surfaces as "transport error", not a 429).
-    llm_timeout_seconds: float = Field(120.0, alias="LLM_TIMEOUT_SECONDS")
-    # Research only: optional Groq primary, with the existing LLM configuration as fallback.
-    groq_api_keys: Annotated[list[str], NoDecode] = Field(default_factory=list, alias="GROQ_API_KEY")
-    groq_model: str = Field("openai/gpt-oss-120b", alias="GROQ_MODEL_NAME")
-    # Additional Groq models, in order, before the existing LLM_* fallback. Opt-in.
-    groq_fallback_models: Annotated[list[str], NoDecode] = Field(
-        default_factory=list, alias="GROQ_FALLBACK_MODELS",
-    )
-    groq_base_url: str = Field("https://api.groq.com/openai/v1", alias="GROQ_BASE_URL")
-    groq_timeout_seconds: float = Field(30.0, alias="GROQ_TIMEOUT_SECONDS", gt=0, allow_inf_nan=False)
-    # Reasoning effort sent to Groq's gpt-oss models ("" sends none). Their reasoning tokens count against the output
-    # cap, which must stay small to fit the free tier's per-minute ledger: low keeps answers from being cut off.
-    groq_reasoning_effort: Literal["", "low", "medium", "high"] = Field("low", alias="GROQ_GPT_OSS_REASONING_EFFORT")
-    # Bytes per token the quota ledger assumes when reserving a prompt. Measured 2026-10-08 on blueprint prompts:
-    # ~4.0; 3.6 stays conservative without refusing prompts the provider would accept.
-    groq_bytes_per_token: float = Field(3.6, alias="GROQ_BYTES_PER_TOKEN", ge=2.0, le=6.0)
-
-    @field_validator("groq_api_keys", "groq_fallback_models", mode="before")
-    @classmethod
-    def _split_groq_values(cls, v):
-        values = v.split(",") if isinstance(v, str) else v
-        return list(dict.fromkeys(value.strip() for value in values if value.strip()))
-
-    # Google Gemini over the native generateContent API (a paid key). When set, every routed call
-    # (research, question content, profile scoring, interview blueprints) tries Gemini first, then
-    # Groq -> Cloudflare -> LLM_*. Comma-separated keys rotate like Groq's.
-    gemini_api_keys: Annotated[list[str], NoDecode] = Field(default_factory=list, alias="GEMINI_API_KEY", repr=False)
-    gemini_model: str = Field("gemini-3.8-flash", alias="GEMINI_MODEL_NAME", min_length=1)
-    gemini_base_url: str = Field("https://generativelanguage.googleapis.com/v1beta", alias="GEMINI_BASE_URL")
-    # Per request. Measured 2026-10-08: a 2.3k-token playbook takes 20-28s alone but 2-4x that with a dozen calls in
-    # flight, so 90s sent slow-but-fine calls to the free-tier fallback.
-    gemini_timeout_seconds: float = Field(180.0, alias="GEMINI_TIMEOUT_SECONDS", gt=0, allow_inf_nan=False)
-    # Gemini's output budget per call (thinking tokens count against it). The caller's own cap wins when larger;
-    # the smaller caps elsewhere exist only to fit Groq's free-tier per-minute token ledger.
-    gemini_max_output_tokens: int = Field(8192, alias="GEMINI_MAX_OUTPUT_TOKENS", ge=256, le=65536)
-    # Gemini 3 thinking level; "" leaves the model default (dynamic, slower).
-    gemini_thinking_level: Literal["", "minimal", "low", "medium", "high"] = Field("low", alias="GEMINI_THINKING_LEVEL")
-
-    @field_validator("gemini_api_keys", mode="before")
-    @classmethod
-    def _split_gemini_keys(cls, v):
-        values = v.split(",") if isinstance(v, str) else (v or [])
-        return list(dict.fromkeys(value.strip() for value in values if value.strip()))
-
-    # Research only: optional Workers AI fallback after Groq and before LLM_*.
-    cloudflare_api_token: str = Field("", alias="CLOUDFLARE_API_TOKEN", repr=False)
-    cloudflare_account_id: str = Field("", alias="CLOUDFLARE_ACCOUNT_ID", pattern=r"^[A-Za-z0-9]*$")
-    cloudflare_model: str = Field(
-        "@cf/openai/gpt-oss-120b", alias="CLOUDFLARE_MODEL_NAME", min_length=1,
-    )
-    cloudflare_timeout_seconds: float = Field(
-        30.0, alias="CLOUDFLARE_TIMEOUT_SECONDS", gt=0, allow_inf_nan=False,
-    )
-    cloudflare_max_tokens: int = Field(4096, alias="CLOUDFLARE_MAX_TOKENS", ge=1, le=24000)
-
-    @field_validator("cloudflare_api_token", "cloudflare_account_id", "cloudflare_model", mode="before")
-    @classmethod
-    def _strip_cloudflare_values(cls, v):
-        return v.strip() if isinstance(v, str) else v
-
-    @model_validator(mode="after")
-    def _validate_cloudflare_credentials(self):
-        if bool(self.cloudflare_api_token) != bool(self.cloudflare_account_id):
-            raise ValueError("CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID must be configured together")
-        return self
+    # --- LLM (extract + aggregate). Every call goes to OpenRouter; see the OpenRouter block below. ---
 
     # Debug: store the model's <thought> reasoning (extract per-source + aggregate) in the brief doc
-    # so the admin UI can show it. Off by default — keeps prod docs lean. Gemma 4 always emits one.
+    # so the admin UI can show it. Off by default — keeps prod docs lean. Only models that emit one have anything to store.
     llm_capture_thoughts: bool = Field(False, alias="LLM_CAPTURE_THOUGHTS")
     extract_max_sources: int = Field(40, alias="EXTRACT_MAX_SOURCES")   # cap sources sent to extractor
-    # RPM 15 is the binding limit — keep this low. The 429 handler paces bursts, so a brief overage
-    # self-heals (slower) rather than failing the combo.
+    # Keep this low. The 429 handler paces bursts, so a brief overage self-heals (slower) rather than
+    # failing the combo.
     extract_concurrency: int = Field(2, alias="EXTRACT_CONCURRENCY")    # simultaneous LLM extract calls
 
     # --- MongoDB ---
@@ -187,14 +108,13 @@ class Settings(BaseSettings):
     openrouter_api_key: str = Field("", alias="OPENROUTER_API_KEY")
     openrouter_base_url: str = Field("https://openrouter.ai/api/v1", alias="OPENROUTER_BASE_URL")
     # OpenRouter for every non-live LLM call (decided 2026-12-02): with OPENROUTER_API_KEY set, resume and LinkedIn
-    # parsing, research, briefs, question content, profile scoring and blueprints go to OpenRouter first, by tier.
+    # parsing, research, briefs, question content, profile scoring and blueprints go to OpenRouter, by tier.
     # Fast = cheap, high-volume extraction; smart = reasoning-heavy work (blueprints, answer keys, scoring, content).
-    # OpenRouter tries LLM_FALLBACK_MODELS in order when the tier model errors or is down. Gemini is skipped
-    # while OpenRouter is configured; Groq, Cloudflare and LLM_* stay as fallbacks only if their keys are set.
+    # OpenRouter tries LLM_FALLBACK_MODELS in order when the tier model errors or is down.
     llm_fast_model: str = Field("deepseek/deepseek-v4.1-flash-1017", alias="LLM_FAST_MODEL", min_length=1)
-    llm_smart_model: str = Field("anthropic/claude-haiku-5.5", alias="LLM_SMART_MODEL", min_length=1)
+    llm_smart_model: str = Field("deepseek/deepseek-v4.1-flash-1017", alias="LLM_SMART_MODEL", min_length=1)
     llm_fallback_models: Annotated[list[str], NoDecode] = Field(
-        default_factory=lambda: ["openai/gpt-6-luna"], alias="LLM_FALLBACK_MODELS",
+        default_factory=lambda: ["anthropic/claude-haiku-5.5"], alias="LLM_FALLBACK_MODELS",
     )
     openrouter_timeout_seconds: float = Field(90.0, alias="OPENROUTER_TIMEOUT_SECONDS", gt=0, allow_inf_nan=False)
 
@@ -220,8 +140,8 @@ class Settings(BaseSettings):
     decision_gate_log_ttl_days: int = Field(60, ge=1, alias="DECISION_GATE_LOG_TTL_DAYS")
     # Post-interview report grading (spec 2026-10-18): the graders and the synthesis go through the interviewer's OpenRouter client.
     evaluation_model: str = Field("deepseek/deepseek-v4.1-flash-1017", alias="EVALUATION_MODEL")
-    evaluation_model_b: str | None = Field(None, alias="EVALUATION_MODEL_B")
-    evaluation_tiebreak_model: str | None = Field(None, alias="EVALUATION_TIEBREAK_MODEL")
+    evaluation_model_b: str | None = Field("minimax/minimax-m3.1-flash", alias="EVALUATION_MODEL_B")
+    evaluation_tiebreak_model: str | None = Field("anthropic/claude-haiku-5.5", alias="EVALUATION_TIEBREAK_MODEL")
     # Reasoning effort of the graders and the synthesis (split from INTERVIEWER_DIRECTOR_REASONING on 2026-12-10, default = what they effectively
     # used before: "medium"), so changing the director's setting never changes grading.
     evaluation_reasoning: str = Field("medium", alias="EVALUATION_REASONING")
@@ -351,23 +271,13 @@ class Settings(BaseSettings):
     research_llm_concurrency: int = Field(4, alias="RESEARCH_LLM_CONCURRENCY", ge=1)
     research_llm_deadline_seconds: float = Field(75.0, alias="RESEARCH_LLM_DEADLINE_SECONDS", gt=0, allow_inf_nan=False)
     research_operation_timeout_seconds: float = Field(90.0, alias="RESEARCH_OPERATION_TIMEOUT_SECONDS", gt=0, allow_inf_nan=False)
-    research_groq_stage_seconds: float = Field(25.0, alias="RESEARCH_GROQ_STAGE_SECONDS", gt=0, allow_inf_nan=False)
-    research_google_timeout_seconds: float = Field(12.0, alias="RESEARCH_GOOGLE_TIMEOUT_SECONDS", gt=0, allow_inf_nan=False)
     research_max_output_tokens: int = Field(2048, alias="RESEARCH_MAX_OUTPUT_TOKENS", ge=128, le=8192)
-    research_groq_tpm: int = Field(8000, alias="RESEARCH_GROQ_TPM", ge=1)
-    # Profile scoring (item assessment + company context) uses the same Groq-first routing as research
-    # with its own limits. One call (plus one repair) must finish well inside the API's 120s wait.
+    # Profile scoring (item assessment + company context) runs on OpenRouter with its own limits. One call (plus one repair) must finish well inside the API's 120s wait.
     profile_scoring_llm_deadline_seconds: float = Field(90.0, alias="PROFILE_SCORING_LLM_DEADLINE_SECONDS", gt=0, allow_inf_nan=False)
-    profile_scoring_groq_stage_seconds: float = Field(40.0, alias="PROFILE_SCORING_GROQ_STAGE_SECONDS", gt=0, allow_inf_nan=False)
-    # Share of that deadline the paid Gemini stage may use; the rest is kept for Groq, Cloudflare and Google.
-    profile_scoring_gemini_stage_fraction: float = Field(0.35, alias="PROFILE_SCORING_GEMINI_STAGE_FRACTION", gt=0, lt=1, allow_inf_nan=False)
     profile_scoring_max_output_tokens: int = Field(4096, alias="PROFILE_SCORING_MAX_OUTPUT_TOKENS", ge=256, le=8192)
-    # Résumé parsing: the configured résumé model first (bounded), then the Gemini → Groq → Cloudflare → Google
-    # chain. Primary + chain must finish inside the API's 120 s wait.
-    resume_primary_stage_seconds: float = Field(45.0, alias="RESUME_PRIMARY_STAGE_SECONDS", gt=0, allow_inf_nan=False)
-    resume_fallback_deadline_seconds: float = Field(65.0, alias="RESUME_FALLBACK_DEADLINE_SECONDS", gt=0, allow_inf_nan=False)
-    resume_fallback_max_output_tokens: int = Field(8192, alias="RESUME_FALLBACK_MAX_OUTPUT_TOKENS", ge=256, le=8192)
-    research_groq_rpm: int = Field(30, alias="RESEARCH_GROQ_RPM", ge=1)
+    # Resume parsing: one OpenRouter call chain that must finish inside the API's 120 s wait.
+    resume_max_output_tokens: int = Field(8192, alias="RESUME_MAX_OUTPUT_TOKENS", ge=256, le=8192)
+    resume_deadline_seconds: float = Field(110.0, alias="RESUME_DEADLINE_SECONDS", gt=0, allow_inf_nan=False)
     research_chunk_chars: int = Field(4500, alias="RESEARCH_CHUNK_CHARS", ge=1000, le=12000)
     research_max_chunks: int = Field(4, alias="RESEARCH_MAX_CHUNKS", ge=1, le=12)
     # Targeted follow-up searches per company for fields still empty after the main pass (0 = off).
@@ -384,14 +294,12 @@ class Settings(BaseSettings):
     # Content generation (docs/question-bank.md): parallel generations, output budget per problem,
     # per-call deadline, and the sandbox wall-clock for verifying a DSA reference solution.
     question_content_concurrency: int = Field(6, alias="QUESTION_CONTENT_CONCURRENCY", ge=1, le=32)
-    # Must stay well under the per-key per-minute token cap (Groq free tier: 8000 TPM) or no request is ever schedulable.
     question_content_max_output_tokens: int = Field(5500, alias="QUESTION_CONTENT_MAX_OUTPUT_TOKENS", ge=1024, le=16000)
     # Grounded DSA problems return only prose (the examples are supplied): a small budget fits more calls per minute.
     question_content_grounded_max_output_tokens: int = Field(2600, alias="QUESTION_CONTENT_GROUNDED_MAX_OUTPUT_TOKENS", ge=512, le=8000)
     question_content_deadline_seconds: float = Field(150.0, alias="QUESTION_CONTENT_DEADLINE_SECONDS", gt=0, allow_inf_nan=False)
-    question_content_groq_stage_seconds: float = Field(90.0, alias="QUESTION_CONTENT_GROQ_STAGE_SECONDS", gt=0, allow_inf_nan=False)
     question_content_sandbox_timeout_seconds: float = Field(10.0, alias="QUESTION_CONTENT_SANDBOX_TIMEOUT_SECONDS", gt=0, allow_inf_nan=False)
-    # Free-tier keys exhaust per-minute quota under load: wait and retry this many times before failing an item.
+    # A rate-limited call is waited on and retried this many times before an item fails.
     question_content_quota_retries: int = Field(30, alias="QUESTION_CONTENT_QUOTA_RETRIES", ge=0, le=60)
     # DSA problems must prove correct: failed checks go back to the model with the exact failures, this many times.
     question_content_repair_rounds: int = Field(3, alias="QUESTION_CONTENT_REPAIR_ROUNDS", ge=0, le=6)
@@ -416,36 +324,28 @@ class Settings(BaseSettings):
     rohan_behavioural_ref: str = Field("master", alias="ROHAN_BEHAVIOURAL_REF")
 
     # --- Interview blueprint (prep phase; docs/superpowers/specs/2026-10-07-interview-blueprint-design.md) ---
-    # Groq-first research client budgets for the blueprint's LLM stages (persona, personalization,
-    # playbooks, answer keys). The quota ledger reserves prompt + this cap per call and refuses any
-    # reservation above RESEARCH_GROQ_TPM (8000): a playbook prompt is ~3-4k tokens, so the cap must
-    # stay around 3500 or no call can ever be scheduled. Truncated replies get a repair round plus
-    # BLUEPRINT_TRANSIENT_RETRIES fresh attempts instead of a bigger budget.
-    blueprint_max_output_tokens: int = Field(3500, alias="BLUEPRINT_MAX_OUTPUT_TOKENS", ge=1024, le=16000)
-    # The OpenRouter (smart tier) cap for the same stages. No ledger limits it, and a playbook from
-    # claude-haiku-5.5 runs ~6-8k completion tokens: under Groq's 3500 every reply was cut off, no JSON
-    # could be salvaged and prep failed (2026-12-10, session 03bc5a6f).
+    # Output cap for the blueprint's LLM stages (persona, personalization, playbooks, answer keys). Truncated
+    # replies get a repair round plus BLUEPRINT_TRANSIENT_RETRIES fresh attempts instead of a bigger budget.
+    # A playbook from claude-haiku-5.5 runs ~6-8k completion tokens, so the cap stays well above that: a
+    # shorter one cuts every reply off, no JSON can be salvaged and prep fails (2026-12-10, session 03bc5a6f).
     blueprint_openrouter_max_output_tokens: int = Field(12000, alias="BLUEPRINT_OPENROUTER_MAX_OUTPUT_TOKENS",
                                                         ge=1024, le=32000)
-    # One routed call, Gemini included (it gets 60% of this, then the free-tier chain gets the rest).
+    # Deadline of one LLM call, including its fallback models.
     blueprint_deadline_seconds: float = Field(300.0, alias="BLUEPRINT_DEADLINE_SECONDS", ge=10)
-    blueprint_groq_stage_seconds: float = Field(120.0, alias="BLUEPRINT_GROQ_STAGE_SECONDS", ge=5)
     # Concurrent LLM calls inside one run (playbooks fan out one call per slot).
     blueprint_concurrency: int = Field(4, alias="BLUEPRINT_CONCURRENCY", ge=1, le=16)
     @property
     def blueprint_parallel(self) -> int:
-        """Parallel LLM calls in a run: the configured number with Gemini; exactly 1 on the free-tier chain: Groq limits are per organization, so all keys share one 8k tokens/minute budget and
-        parallel calls only rate-limit each other and the run stalls behind the slower fallbacks (measured 2026-10-08)."""
-        return self.blueprint_concurrency if self.gemini_api_keys else 1
+        """Parallel LLM calls in a run."""
+        return self.blueprint_concurrency
 
     # Whole-run ceiling; the API times a run out a little later (BLUEPRINT_RUN_TIMEOUT_MINUTES).
     blueprint_run_timeout_seconds: float = Field(900.0, alias="BLUEPRINT_RUN_TIMEOUT_SECONDS", ge=30)
-    # Free-tier quota waits, as in question-content generation. With a paid Gemini key only the first two are used:
-    # a Gemini failure is better retried soon than parked for minutes behind Groq's per-minute ledger.
+    # Waits for a rate-limited call, as in question-content generation.
     blueprint_quota_retries: int = Field(20, alias="BLUEPRINT_QUOTA_RETRIES", ge=0, le=60)
     # Retries of one LLM call on a transient failure (a malformed or truncated reply, a dropped connection).
     blueprint_transient_retries: int = Field(2, alias="BLUEPRINT_TRANSIENT_RETRIES", ge=0, le=10)
-    # Runs executing at once; the rest queue (every run crawls when the free-tier quota is shared too widely).
+    # Runs executing at once; the rest queue.
     blueprint_max_parallel_runs: int = Field(3, alias="BLUEPRINT_MAX_PARALLEL_RUNS", ge=1, le=32)
     # Run traces are kept this long, except the run behind a session's current blueprint.
     blueprint_run_retention_days: int = Field(30, alias="BLUEPRINT_RUN_RETENTION_DAYS", ge=1)

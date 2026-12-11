@@ -108,8 +108,7 @@ class _FakeLLM:
 
 
 class _FakeSettings:
-    resume_llm_model = ""
-    llm_model = "gemma-3-27b-it"
+    pass  # the route only hands it to the patched client builder
 
 
 def test_parse_resume_route_happy(monkeypatch):

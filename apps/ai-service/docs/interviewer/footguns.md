@@ -239,8 +239,8 @@ Traps that have already cost a live round or a debugging day. Each one: the trap
 ### Output caps from an old provider
 
 - **Trap:** a token cap sized for one provider applied to another.
-- **What happens:** `BLUEPRINT_MAX_OUTPUT_TOKENS` (3500) was sized for Groq's free-tier ledger. Applied to OpenRouter, every playbook reply (6-8k tokens) was cut off, no JSON could be salvaged and prep failed (2026-12-10, the prep of session 03bc5a6f).
-- **Instead:** size caps per provider (`BLUEPRINT_OPENROUTER_MAX_OUTPUT_TOKENS`, 12000). When you change a model or provider, check every cap and timeout on its path.
+- **What happens:** A 3500-token cap was sized for Groq's free-tier ledger. Applied to OpenRouter, every playbook reply (6-8k tokens) was cut off, no JSON could be salvaged and prep failed (2026-12-10, the prep of session 03bc5a6f).
+- **Instead:** size caps per model (`BLUEPRINT_OPENROUTER_MAX_OUTPUT_TOKENS`, 12000). When you change a model or provider, check every cap and timeout on its path.
 
 ### A hand-maintained checkpoint field list
 

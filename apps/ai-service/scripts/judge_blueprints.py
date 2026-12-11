@@ -1,16 +1,15 @@
 """Judge finished blueprints the way a senior interviewer would (docs/superpowers/specs/2026-10-07-interview-blueprint-design.md).
 
   .venv/bin/python scripts/judge_blueprints.py [--since 2026-10-08T10:00] [--limit 40] [--concurrency 4] [--out DIR]
-      [--model gemini-3.8-flash,gemini-2.5-flash] [--free-keys] [--engine llm|jev] [--compare PATH/judge.json]
+      [--model deepseek/deepseek-v4.1-flash-1017] [--engine llm|jev] [--compare PATH/judge.json]
 
 Read-only over `blueprint_runs` (bench runs by default; --sessions judges booked sessions' runs instead). For each
-completed run, Gemini reads the whole blueprint as a {company} interviewer for that role and level, scores it on
+completed run, the judge model reads the whole blueprint as a {company} interviewer for that role and level, scores it on
 fixed dimensions, walks a strong, an average and a struggling candidate through its branches, and lists defects
 with where they are and how to fix them. Writes judge.md (tables + every defect) and judge.json to --out.
 The structural audit (`apps/api/scripts/dev/bench-blueprints.ts`) checks shape; this checks whether it would feel
-like a real interview. Needs GEMINI_API_KEY, or --free-keys to use the free AI Studio keys (LLM_API_KEY) when the
-paid key is out. --model lists models to try in order (a busy model answers 503); each verdict records which model
-judged it, since scores from different models are not directly comparable.
+like a real interview. Needs OPENROUTER_API_KEY. --model lists OpenRouter models to try in order (a busy model
+answers 503); each verdict records which model judged it, since scores from different models are not directly comparable.
 --engine jev is a quick screen on the Decisions API (Jev; needs OPENROUTER_API_KEY): scores only, no walkthroughs or defects.
 --compare (parsed at startup; refused if it is the judge.json being written; jev defaults --out to .blueprint-judge-jev) prints Jev's mean absolute error against an earlier LLM judge.json, joined on run_id. The rubric is a PRODUCT IP draft.
 """
@@ -30,10 +29,15 @@ from app.blueprint.shapes import shape_by_id  # noqa: E402
 from app.config import get_settings  # noqa: E402
 from app.db import mongo  # noqa: E402
 from app.llm.client import LLMError  # noqa: E402
-from app.llm.gemini_client import GeminiClient  # noqa: E402
+from app.evaluation.graders import EVAL_ROUTING  # noqa: E402
+from app.interviewer.llm import LLMUnavailable, OpenRouterChat  # noqa: E402
 from app.gates.judge import JUDGE_QUESTIONS, compare, compare_target_ok, verdict_from  # noqa: E402
 from app.llm.decisions import (MAX_STATE_BYTES, DecisionsUnavailable, close_shared_decisions_client,  # noqa: E402
                                state_bytes, shared_decisions_client)
+
+DEFAULT_MODEL = "deepseek/deepseek-v4.1-flash-1017"
+JUDGE_MAX_TOKENS = 16000
+JUDGE_TIMEOUT_S = 240
 
 DIMENSIONS = {
     "realism": "Would a candidate believe this is the company's real interview for this round (format, question choice, tone)?",
@@ -171,7 +175,7 @@ def prompt(v: dict) -> str:
     )
 
 
-async def judge(llms: list[GeminiClient], run: dict) -> dict:
+async def judge(llms: list[OpenRouterChat], run: dict) -> dict:
     v = view(run)
     head = {"run_id": run["run_id"], "company": run.get("company"), "level": run.get("level"),
             "round_type": run.get("round_type"), "candidate": run.get("candidate_label"),
@@ -180,9 +184,10 @@ async def judge(llms: list[GeminiClient], run: dict) -> dict:
     for llm in llms:
         for attempt in (1, 2):
             try:
-                result = await llm.complete_full(SYSTEM, prompt(v), label=f"judge:{run['run_id']}")
-                return {**head, "judge_model": llm.routing_identity["model"], **Verdict.model_validate(result.data).model_dump()}
-            except (LLMError, ValidationError) as exc:
+                messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt(v)}]
+                data, _usage = await llm.json(messages, "blueprint_judge", Verdict.model_json_schema(), JUDGE_MAX_TOKENS)
+                return {**head, "judge_model": llm.model, **Verdict.model_validate(data).model_dump()}
+            except (LLMError, LLMUnavailable, ValidationError) as exc:
                 error = str(exc)[:300]
     return {**head, "error": error}
 
@@ -273,20 +278,19 @@ async def main() -> None:
     if "--help" in sys.argv or "-h" in sys.argv:
         print(__doc__)
         return
+    if "--free-keys" in sys.argv:
+        raise SystemExit("--free-keys is no longer an option: every judge call goes to OpenRouter (OPENROUTER_API_KEY)")
     settings = get_settings()
     jev = (_arg("--engine", "llm") or "llm") == "jev"
     if jev:
         client = shared_decisions_client(settings)
         if client is None:
             raise SystemExit("--engine jev needs OPENROUTER_API_KEY (it is empty)")
-        keys = []
     else:
         client = None
-    if not jev:
-        keys = settings.llm_api_keys if "--free-keys" in sys.argv else settings.gemini_api_keys
-    if not jev and not keys:
-        raise SystemExit("no keys: set GEMINI_API_KEY, or pass --free-keys to use LLM_API_KEY")
-    models = [] if jev else [m.strip() for m in (_arg("--model") or settings.gemini_model).split(",") if m.strip()]
+        if not settings.openrouter_api_key:
+            raise SystemExit("no key: set OPENROUTER_API_KEY")
+    models = [] if jev else [m.strip() for m in (_arg("--model") or DEFAULT_MODEL).split(",") if m.strip()]
     out = _arg("--out", ".blueprint-judge-jev" if jev else ".blueprint-judge") or ".blueprint-judge"
     llm_ref = None
     if _arg("--compare"):
@@ -308,8 +312,8 @@ async def main() -> None:
     if not runs:
         raise SystemExit("no completed runs match")
     # The judge thinks harder than the prep stages do, and gets room for three walkthroughs.
-    llms = [] if jev else [GeminiClient(settings.model_copy(update={"gemini_api_keys": keys, "gemini_model": m, "gemini_thinking_level": "medium",
-                                                     "gemini_timeout_seconds": 240}), max_output_tokens=16000) for m in models]
+    llms = [] if jev else [OpenRouterChat(api_key=settings.openrouter_api_key, base_url=settings.openrouter_base_url, model=m, reasoning="medium",
+                                          timeout_s=JUDGE_TIMEOUT_S, routing=EVAL_ROUTING, temperature=None) for m in models]
     sem = asyncio.Semaphore(int(_arg("--concurrency", "4") or 4))
 
     async def one(run):

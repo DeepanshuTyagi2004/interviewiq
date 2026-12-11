@@ -7,8 +7,10 @@ balance or a bad key is not fixed by retrying.
 """
 from __future__ import annotations
 
+import asyncio
+
 from app.config import Settings
-from app.llm.client import LLMClient, LLMError
+from app.llm.client import LLMClient, LLMError, LLMResult
 
 TIERS = ("fast", "smart")
 
@@ -16,7 +18,8 @@ TIERS = ("fast", "smart")
 class OpenRouterClient(LLMClient):
     _FATAL_STATUSES = frozenset({400, 401, 402, 403, 404})
 
-    def __init__(self, settings: Settings, *, tier: str, max_output_tokens: int | None = None):
+    def __init__(self, settings: Settings, *, tier: str, max_output_tokens: int | None = None,
+                 deadline_seconds: float | None = None):
         if tier not in TIERS:
             raise ValueError(f"unknown LLM tier {tier!r}")
         key = settings.openrouter_api_key.strip()
@@ -28,6 +31,17 @@ class OpenRouterClient(LLMClient):
         self._tier = tier
         self._fallbacks = [m for m in settings.llm_fallback_models if m != model]
         self._max_tokens = max_output_tokens
+        self._deadline_seconds = deadline_seconds
+
+    async def complete_full(self, system: str, user: str, *, label: str = "llm") -> LLMResult:
+        """The base call, with the whole call (retries included) bounded by deadline_seconds when set."""
+        if self._deadline_seconds is None:
+            return await super().complete_full(system, user, label=label)
+        try:
+            async with asyncio.timeout(self._deadline_seconds):
+                return await super().complete_full(system, user, label=label)
+        except TimeoutError:
+            raise LLMError(f"OpenRouter deadline exceeded after {self._deadline_seconds:.0f}s") from None
 
     def _extra_payload(self) -> dict:
         extra: dict = {}
