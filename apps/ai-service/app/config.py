@@ -281,6 +281,9 @@ class Settings(BaseSettings):
     # Resume parsing: one OpenRouter call chain that must finish inside the API's 120 s wait.
     resume_max_output_tokens: int = Field(8192, alias="RESUME_MAX_OUTPUT_TOKENS", ge=256, le=8192)
     resume_deadline_seconds: float = Field(110.0, alias="RESUME_DEADLINE_SECONDS", gt=0, allow_inf_nan=False)
+    # OpenRouter `reasoning` for resume parsing: "none"/"off" disables it, blank sends nothing, else an effort level. 2026-12-11: at
+    # default reasoning DeepSeek spent the whole 8,192-token cap thinking and returned no content, so deployed onboarding hung.
+    resume_reasoning: str = Field("none", alias="RESUME_REASONING")
     research_chunk_chars: int = Field(4500, alias="RESEARCH_CHUNK_CHARS", ge=1000, le=12000)
     research_max_chunks: int = Field(4, alias="RESEARCH_MAX_CHUNKS", ge=1, le=12)
     # Targeted follow-up searches per company for fields still empty after the main pass (0 = off).

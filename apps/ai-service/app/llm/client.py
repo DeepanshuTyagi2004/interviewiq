@@ -416,6 +416,9 @@ def build_profile_scoring_llm_client(settings: Settings, *, max_output_tokens: i
 
 
 def build_resume_llm_client(settings: Settings) -> LLMClient:
-    """Resume parsing: fast tier, capped output, bounded by RESUME_DEADLINE_SECONDS."""
+    """Resume parsing: fast tier, capped output, bounded by RESUME_DEADLINE_SECONDS, reasoning per RESUME_REASONING (default off)."""
+    from app.blueprint.llm import blueprint_reasoning_param
+
     return build_task_llm_client(settings, "fast", max_output_tokens=settings.resume_max_output_tokens,
-                                 deadline_seconds=settings.resume_deadline_seconds)
+                                 deadline_seconds=settings.resume_deadline_seconds,
+                                 reasoning=blueprint_reasoning_param(settings.resume_reasoning))
