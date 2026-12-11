@@ -1,0 +1,5 @@
+# Never upload local env files to Vercel. apps/web/.env.local is dotenvx ciphertext: Next.js would
+# load it at build time and bake the ciphertext into the bundle as NEXT_PUBLIC_API_URL, which breaks
+# every API call (wake check, login, Google sign-in). The deploy's config lives in Vercel's own env vars.
+**/.env
+**/.env.*
