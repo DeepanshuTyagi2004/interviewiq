@@ -8,10 +8,15 @@ dist/
 coverage/
 *.tsbuildinfo
 
-# env — never commit real secrets; keep the examples
+# env — never commit real secrets; keep the examples. The app env files below are
+# dotenvx-encrypted and committed; their private keys (.env.keys) never are.
 .env
 .env.*
 !.env.example
+!apps/api/.env
+!apps/ai-service/.env
+!apps/web/.env.local
+.env.keys
 
 # OS / editor
 .DS_Store

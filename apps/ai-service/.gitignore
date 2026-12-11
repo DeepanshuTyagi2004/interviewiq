@@ -2,9 +2,9 @@ __pycache__/
 *.py[cod]
 .venv/
 venv/
-.env
 .env.*
 !.env.example
+# .env is dotenvx-encrypted and committed; .env.keys stays ignored (matched by .env.*).
 .pytest_cache/
 .mypy_cache/
 *.egg-info/

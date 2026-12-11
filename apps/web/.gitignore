@@ -33,6 +33,8 @@ yarn-error.log*
 # env files (can opt-in for committing if needed)
 .env*
 !.env.example
+# .env.local is dotenvx-encrypted and committed; .env.keys stays ignored.
+!.env.local
 
 # claude local settings
 .claude/
