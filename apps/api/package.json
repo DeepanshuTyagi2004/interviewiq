@@ -12,15 +12,15 @@
     "node": ">=22.12"
   },
   "scripts": {
-    "dev": "tsx watch --env-file-if-exists=.env src/index.ts",
+    "dev": "dotenvx run --quiet --no-armor --ignore=MISSING_ENV_FILE -- tsx watch src/index.ts",
     "build": "tsc -p tsconfig.build.json",
     "start": "node --env-file-if-exists=.env dist/index.js",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "tsx --env-file-if-exists=.env src/db/pg/migrate-cli.ts",
-    "migrate:documents": "tsx --env-file-if-exists=.env scripts/migrate-documents-to-mongo.ts"
+    "db:migrate": "dotenvx run --quiet --no-armor --ignore=MISSING_ENV_FILE -- tsx src/db/pg/migrate-cli.ts",
+    "migrate:documents": "dotenvx run --quiet --no-armor --ignore=MISSING_ENV_FILE -- tsx scripts/migrate-documents-to-mongo.ts"
   },
   "dependencies": {
     "cookie-parser": "^1.4.7",

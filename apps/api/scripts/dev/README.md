@@ -2,7 +2,7 @@
 
 ## Overview
 
-Developer-only tooling for dev databases: seeding and auditing the JD-fit persona accounts, the blueprint prep audit, and clearing one user's interview data. Run from `apps/api` with `pnpm exec tsx --env-file=.env scripts/dev/<file>`.
+Developer-only tooling for dev databases: seeding and auditing the JD-fit persona accounts, the blueprint prep audit, and clearing one user's interview data. Run from `apps/api` with `pnpm exec dotenvx run -- tsx scripts/dev/<file>`.
 
 ## Interface
 

@@ -3,7 +3,7 @@
  * for fairness: shape invariants, level gaps, specialization and domain relevance, strength order
  * within a level, experience, and dictionary gaps (uncovered stack items and topics).
  *
- *   pnpm exec tsx --env-file=.env scripts/dev/audit-fit-personas.ts --out=/path/to/dir
+ *   pnpm exec dotenvx run -- tsx scripts/dev/audit-fit-personas.ts --out=/path/to/dir
  *
  * Writes <out>/fit-audit.md (the report) and <out>/fit-audit.json (every result). Read only.
  */

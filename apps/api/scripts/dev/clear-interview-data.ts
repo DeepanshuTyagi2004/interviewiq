@@ -1,7 +1,7 @@
 /**
  * Clear one user's interview data (dev only). Dry run by default; `--apply` deletes.
  *
- *   pnpm exec tsx --env-file=.env scripts/dev/clear-interview-data.ts <email-or-fragment> [--apply]
+ *   pnpm exec dotenvx run -- tsx scripts/dev/clear-interview-data.ts <email-or-fragment> [--apply]
  *
  * Removes: the user's interview sessions (Postgres), the problems already given to them (`blueprint_seen`), and the AI
  * service's blueprints, blueprint runs and live-interview runs/turns/briefs/evidence (same filters as its

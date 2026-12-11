@@ -3,12 +3,12 @@
  * round type, through the same code a booking uses (BlueprintPrepService.benchRequest → AI service),
  * then checks every finished blueprint and writes a report.
  *
- *   pnpm exec tsx --env-file=.env scripts/dev/bench-blueprints.ts                 # the full matrix
- *   pnpm exec tsx --env-file=.env scripts/dev/bench-blueprints.ts --concurrency=3 --out=.blueprint-audit
- *   pnpm exec tsx --env-file=.env scripts/dev/bench-blueprints.ts --only=A-,D-     # case id prefixes
- *   pnpm exec tsx --env-file=.env scripts/dev/bench-blueprints.ts --list           # print the cases, run nothing
- *   pnpm exec tsx --env-file=.env scripts/dev/bench-blueprints.ts --minutes=30     # pin the round length (30, 35, 40, 45; default 45)
- *   pnpm exec tsx --env-file=.env scripts/dev/bench-blueprints.ts --minutes=draw   # draw one per case, as a booking does
+ *   pnpm exec dotenvx run -- tsx scripts/dev/bench-blueprints.ts                 # the full matrix
+ *   pnpm exec dotenvx run -- tsx scripts/dev/bench-blueprints.ts --concurrency=3 --out=.blueprint-audit
+ *   pnpm exec dotenvx run -- tsx scripts/dev/bench-blueprints.ts --only=A-,D-     # case id prefixes
+ *   pnpm exec dotenvx run -- tsx scripts/dev/bench-blueprints.ts --list           # print the cases, run nothing
+ *   pnpm exec dotenvx run -- tsx scripts/dev/bench-blueprints.ts --minutes=30     # pin the round length (30, 35, 40, 45; default 45)
+ *   pnpm exec dotenvx run -- tsx scripts/dev/bench-blueprints.ts --minutes=draw   # draw one per case, as a booking does
  * The report shows every run's round length, so audits stay comparable.
  *
  * Cases: (A) every researched JD × a persona at its level, on the round a booking would start with;

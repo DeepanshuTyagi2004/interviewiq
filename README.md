@@ -328,7 +328,7 @@ See `apps/api/docs/linkedin-import.md` for endpoints, configuration, privacy and
   confidence and empty evidence; the UI labels them **Practice template** and the server excludes
   them from readiness. Human company enrichment does not import or archive these templates.
 - **Reproduce:** from `apps/api`, run
-  `pnpm exec tsx --env-file=.env scripts/seed-practice-profiles.ts` for a read-only inventory,
+  `pnpm exec dotenvx run -- tsx scripts/seed-practice-profiles.ts` for a read-only inventory,
   then add `--apply` to insert missing templates. Repeated runs do not duplicate profiles.
 - **Storage:** `apps/api/drizzle/0006_custom_practice.sql` permits nullable JD references and stores
   process/track metadata and booking-time prep snapshots. The configured database migration journal
@@ -520,6 +520,25 @@ cp apps/web/.env.example        apps/web/.env.local
 cp apps/ai-service/.env.example apps/ai-service/.env
 cp infra/.env.example           infra/.env          # only for the all-in-Docker stack
 ```
+
+The three app files are then encrypted in place with [dotenvx](https://dotenvx.com) (`infra/.env` stays
+plain: Docker Compose reads it directly). Each app folder gets a `.env.keys` file holding the private key;
+it is gitignored and must never be committed or shared in chat.
+
+```bash
+cd apps/api        && pnpm exec dotenvx encrypt --no-armor
+cd apps/ai-service && pnpm exec dotenvx encrypt --no-armor
+cd apps/web        && pnpm exec dotenvx encrypt --no-armor -f .env.local
+
+pnpm exec dotenvx set NAME value --no-armor     # add or change a variable (from the app folder; web: add -f .env.local)
+pnpm exec dotenvx get NAME --no-armor           # read one
+pnpm exec dotenvx decrypt --no-armor            # back to plain text
+```
+
+The `dev`, `dev:interviewer`, `db:migrate` and ai-service `test` scripts decrypt through `dotenvx run`. A
+command run by hand needs the same prefix, from the app folder: `pnpm exec dotenvx run -- <command>`. Without
+it the ai-service ignores an encrypted `.env` and fails on its missing required variables. Deployed services
+do not use these files: Render, LiveKit Cloud and Vercel hold their own variables.
 
 The variables that matter most:
 

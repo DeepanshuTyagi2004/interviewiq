@@ -1,8 +1,8 @@
 /**
  * Corrects role labels in already-published catalogue data without replacing role IDs or rounds.
  *
- * Dry run (default): pnpm tsx --env-file=.env scripts/correct-catalogue-roles.ts
- * Apply:           pnpm tsx --env-file=.env scripts/correct-catalogue-roles.ts --apply
+ * Dry run (default): pnpm exec dotenvx run -- tsx scripts/correct-catalogue-roles.ts
+ * Apply:           pnpm exec dotenvx run -- tsx scripts/correct-catalogue-roles.ts --apply
  *
  * The source catalogue is corrected alongside this script. This script is for databases that were
  * already ingested through the manual-enrichment path, whose role IDs are not the seed IDs.

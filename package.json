@@ -25,6 +25,7 @@
     "deploy:all": "pnpm deploy:ai && pnpm deploy:api && pnpm deploy:worker && pnpm deploy:web"
   },
   "devDependencies": {
+    "@dotenvx/dotenvx": "^2.38.2",
     "turbo": "^2.11.5"
   }
 }

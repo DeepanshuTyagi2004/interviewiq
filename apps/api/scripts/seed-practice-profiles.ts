@@ -4,8 +4,8 @@
  * "typical for level", never a company requirement); --apply also fills it on older templates that
  * have none. Pay and every other hiring fact stay empty.
  * From apps/api (DATABASE_URL required for inventory even in dry run):
- *   pnpm exec tsx --env-file=.env scripts/seed-practice-profiles.ts
- *   pnpm exec tsx --env-file=.env scripts/seed-practice-profiles.ts --apply
+ *   pnpm exec dotenvx run -- tsx scripts/seed-practice-profiles.ts
+ *   pnpm exec dotenvx run -- tsx scripts/seed-practice-profiles.ts --apply
  * Optional: --only=google,razorpay. Imports have no CLI side effects.
  */
 import { resolve } from "node:path";

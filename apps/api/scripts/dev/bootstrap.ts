@@ -1,6 +1,6 @@
 /**
  * Shared bootstrap for dev scripts: the real config, Postgres, Mongo and container, closed on exit.
- * From apps/api: `pnpm exec tsx --env-file=.env scripts/dev/<script>.ts`.
+ * From apps/api: `pnpm exec dotenvx run -- tsx scripts/dev/<script>.ts`.
  */
 import { loadConfig } from "../../src/config.js";
 import { createContainer, type Container } from "../../src/container.js";

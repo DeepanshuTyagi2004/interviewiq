@@ -2,9 +2,9 @@
  * Create (or refresh) the JD-fit personas as real email/password accounts in the configured dev
  * databases, with their candidate profile and source fragments. Dev only.
  *
- *   pnpm exec tsx --env-file=.env scripts/dev/seed-fit-personas.ts            # dry run
- *   pnpm exec tsx --env-file=.env scripts/dev/seed-fit-personas.ts --apply    # create / refresh
- *   pnpm exec tsx --env-file=.env scripts/dev/seed-fit-personas.ts --remove   # delete every persona account
+ *   pnpm exec dotenvx run -- tsx scripts/dev/seed-fit-personas.ts            # dry run
+ *   pnpm exec dotenvx run -- tsx scripts/dev/seed-fit-personas.ts --apply    # create / refresh
+ *   pnpm exec dotenvx run -- tsx scripts/dev/seed-fit-personas.ts --remove   # delete every persona account
  *
  * Fragments are written directly (no connection rows), so the weekly refresh jobs never try to
  * fetch these fabricated handles from GitHub or LeetCode.

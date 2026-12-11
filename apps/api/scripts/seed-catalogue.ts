@@ -7,8 +7,8 @@
  * admin-approved company takes. Re-running updates in place (role/round ids are deterministic).
  *
  * Usage (from apps/api, with DATABASE_URL in .env or the environment):
- *   pnpm tsx --env-file=.env scripts/seed-catalogue.ts            # dry run: validate + print summary
- *   pnpm tsx --env-file=.env scripts/seed-catalogue.ts --apply    # write to the database
+ *   pnpm exec dotenvx run -- tsx scripts/seed-catalogue.ts            # dry run: validate + print summary
+ *   pnpm exec dotenvx run -- tsx scripts/seed-catalogue.ts --apply    # write to the database
  *   add --only=google,razorpay to limit companies
  */
 import { eq } from "drizzle-orm";

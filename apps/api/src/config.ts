@@ -1,8 +1,8 @@
 import { z } from "zod";
 
 /**
- * All configuration comes from the environment (a local `.env` is loaded by the npm scripts via
- * `--env-file-if-exists`). Required values fail fast at startup, exactly like the Spring app did for
+ * All configuration comes from the environment (a local `.env`, encrypted with dotenvx, is decrypted into it by the npm
+ * scripts via `dotenvx run`). Required values fail fast at startup, exactly like the Spring app did for
  * unresolved `${...}` placeholders.
  */
 
