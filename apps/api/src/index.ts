@@ -1,3 +1,4 @@
+import { aiKeepaliveTask } from "./jobs/aiKeepalive.js";
 import { createServer } from "node:http";
 import { createApp } from "./app.js";
 import { loadConfig } from "./config.js";
@@ -47,6 +48,8 @@ async function main() {
       fixedRate("leetcode-refresh", () => c.jobs.leetcodeRefresh.refreshAll(), { initialDelayMs: 120_000, periodMs: WEEK_MS }, log),
       fixedRate("platform-refresh", () => c.jobs.platformRefresh.refreshAll(), { initialDelayMs: 180_000, periodMs: WEEK_MS }, log),
     );
+    const keepalive = aiKeepaliveTask(c, config, log);
+    if (keepalive) tasks.push(keepalive);
   }
 
   server.listen(config.port, () => log.info(`interviewiq-api listening on :${config.port}`));

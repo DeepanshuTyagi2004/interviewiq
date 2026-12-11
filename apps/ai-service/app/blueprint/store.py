@@ -311,6 +311,45 @@ async def save_answer_key(doc: dict) -> None:
     await get_db()[ANSWER_KEYS].replace_one({"key_id": doc["key_id"]}, doc, upsert=True)
 
 
+async def save_pending_answer_key(doc: dict) -> None:
+    """A verified DSA key whose review did not complete: kept so the next prep (or a sweep) only reviews it."""
+    # Insert-only: never overwrite a doc another run or the sweep already stored (it may be reviewed).
+    await get_db()[ANSWER_KEYS].update_one(
+        {"key_id": doc["key_id"]}, {"$setOnInsert": {**doc, "review_state": "pending", "review_attempts": 0}},
+        upsert=True)
+
+
+async def mark_key_reviewed(key_id: str, key: dict) -> None:
+    await get_db()[ANSWER_KEYS].update_one(
+        {"key_id": key_id}, {"$set": {"key": key, "review_state": "reviewed", "reviewed_at": iso()}})
+
+
+MAX_REVIEW_ATTEMPTS = 3
+
+
+async def bump_review_attempt(key_id: str, error: str) -> int:
+    """Count a failed review; the third failure sets `review_failed` and the key stops being re-reviewed."""
+    doc = await get_db()[ANSWER_KEYS].find_one_and_update(
+        {"key_id": key_id, "review_state": "pending"}, {"$inc": {"review_attempts": 1}, "$set": {"last_review_error": error[:300]}},
+        return_document=ReturnDocument.AFTER, projection={"_id": 0, "review_attempts": 1})
+    attempts = int((doc or {}).get("review_attempts") or 0)
+    if attempts >= MAX_REVIEW_ATTEMPTS:
+        await get_db()[ANSWER_KEYS].update_one({"key_id": key_id, "review_state": "pending"}, {"$set": {"review_state": "review_failed"}})
+    return attempts
+
+
+async def reset_failed_reviews() -> int:
+    """Put every `review_failed` key back to `pending` with no attempts counted; returns how many."""
+    res = await get_db()[ANSWER_KEYS].update_many(
+        {"review_state": "review_failed"}, {"$set": {"review_state": "pending", "review_attempts": 0}})
+    return int(res.modified_count)
+
+
+async def pending_answer_keys(limit: int) -> list[dict]:
+    cursor = get_db()[ANSWER_KEYS].find({"review_state": "pending"}, {"_id": 0}).sort("created_at", ASCENDING).limit(limit)
+    return [d async for d in cursor]
+
+
 async def answer_keys_for(round_type: str, slug: str) -> list[dict]:
     cursor = get_db()[ANSWER_KEYS].find({"round_type": round_type, "slug": slug}, {"_id": 0}).sort("created_at", DESCENDING)
     return [d async for d in cursor]

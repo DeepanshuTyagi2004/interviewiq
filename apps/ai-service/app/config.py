@@ -252,6 +252,9 @@ class Settings(BaseSettings):
     # Weekly run, APScheduler crontab syntax, Asia/Kolkata. Use day NAMES ("mon"): APScheduler numbers
     # weekdays from Monday=0, unlike cron, so digits are a trap.
     research_cron: str = Field("0 2 * * mon", alias="RESEARCH_CRON")
+    # Background review of stored pending answer keys; 0 disables the sweep.
+    key_review_sweep_minutes: int = Field(30, alias="KEY_REVIEW_SWEEP_MINUTES")
+    key_review_sweep_batch: int = Field(10, ge=1, alias="KEY_REVIEW_SWEEP_BATCH")
     # live = real Exa/LLM; record = live + save every response to RESEARCH_FIXTURES_DIR;
     # replay = serve ONLY from saved fixtures (free, deterministic, offline).
     research_mode: Literal["live", "record", "replay"] = Field("live", alias="RESEARCH_MODE")
@@ -332,6 +335,13 @@ class Settings(BaseSettings):
                                                         ge=1024, le=32000)
     # Deadline of one LLM call, including its fallback models.
     blueprint_deadline_seconds: float = Field(300.0, alias="BLUEPRINT_DEADLINE_SECONDS", ge=10)
+    # OpenRouter `reasoning` for blueprint calls: "" = provider default (field not sent), "none"/"off" = disabled,
+    # otherwise an effort level (e.g. "low").
+    blueprint_reasoning: str = Field("", alias="BLUEPRINT_REASONING")
+    # Review calls only. 2026-12-11: at default reasoning DeepSeek spent the whole output cap on reasoning and returned empty review replies (spec Findings, Task 7).
+    blueprint_review_reasoning: str = Field("none", alias="BLUEPRINT_REVIEW_REASONING")
+    # Deadline of one review call (fails once, no retry of a bad reply).
+    blueprint_review_deadline_seconds: float = Field(60.0, alias="BLUEPRINT_REVIEW_DEADLINE_SECONDS", ge=5)
     # Concurrent LLM calls inside one run (playbooks fan out one call per slot).
     blueprint_concurrency: int = Field(4, alias="BLUEPRINT_CONCURRENCY", ge=1, le=16)
     @property
@@ -339,6 +349,8 @@ class Settings(BaseSettings):
         """Parallel LLM calls in a run."""
         return self.blueprint_concurrency
 
+    # Persona and personalization run beside the answer keys; false restores the strictly sequential order (kill switch).
+    blueprint_overlap_stages: bool = Field(True, alias="BLUEPRINT_OVERLAP_STAGES")
     # Whole-run ceiling; the API times a run out a little later (BLUEPRINT_RUN_TIMEOUT_MINUTES).
     blueprint_run_timeout_seconds: float = Field(900.0, alias="BLUEPRINT_RUN_TIMEOUT_SECONDS", ge=30)
     # Waits for a rate-limited call, as in question-content generation.

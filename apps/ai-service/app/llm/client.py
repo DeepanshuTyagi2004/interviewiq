@@ -47,9 +47,51 @@ def extract_thought(content: str) -> str:
 class LLMError(RuntimeError):
     """LLM call failed after retries. Caller decides whether to drop the item or fail the combo."""
 
+    reason: str | None = None
+
     def __init__(self, message: str, *, attempts: int = 0):
         super().__init__(message)
         self.attempts = attempts
+
+
+def _reply_diagnostics(body, include_head: bool = False) -> dict:
+    """Safe facts about a bad 200 reply for one log line: finish reasons, token counts, whether content is
+    missing, the length of any reasoning text and, only when include_head is set (clients that do not retry: the review and
+    blueprint prose), the first 300 chars of content. Never the key or the prompt."""
+    out: dict = {"finish_reason": None, "content_missing": True}
+    parts: list[str] = []
+    if not isinstance(body, dict):
+        out["line"] = "body is not a JSON object"
+        return out
+    choice = None
+    choices = body.get("choices")
+    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+        choice = choices[0]
+    message = choice.get("message") if choice else None
+    message = message if isinstance(message, dict) else {}
+    content = message.get("content")
+    out["finish_reason"] = choice.get("finish_reason") if choice else None
+    out["content_missing"] = not (isinstance(content, str) and content.strip())
+    parts.append(f"finish_reason={out['finish_reason']}")
+    parts.append(f"native_finish_reason={choice.get('native_finish_reason') if choice else None}")
+    usage = body.get("usage") if isinstance(body.get("usage"), dict) else {}
+    details = usage.get("completion_tokens_details")
+    reasoning_tokens = details.get("reasoning_tokens") if isinstance(details, dict) else None
+    parts.append(f"prompt_tokens={usage.get('prompt_tokens')} completion_tokens={usage.get('completion_tokens')}"
+                 + (f" reasoning_tokens={reasoning_tokens}" if reasoning_tokens is not None else ""))
+    if content is None:
+        parts.append("content=null")
+    elif isinstance(content, str):
+        parts.append("content=empty" if not content.strip() else f"content_chars={len(content)}")
+    else:
+        parts.append(f"content=non-text({type(content).__name__})")
+    reasoning = message.get("reasoning")
+    if isinstance(reasoning, str):
+        parts.append(f"reasoning_chars={len(reasoning)}")
+    if include_head and isinstance(content, str) and content:
+        parts.append(f"head={content[:300]!r}")
+    out["line"] = " ".join(parts)
+    return out
 
 
 def _retry_plan(body: str, retry_after: str | None) -> tuple[float | None, str]:
@@ -150,6 +192,8 @@ class LLMClient:
         self._keys = api_keys
         self._next = 0
         self._cooldown_until = [0.0] * len(api_keys)
+        # False: a malformed or empty 200 raises at once instead of cooling and retrying (set by subclasses).
+        self._retry_bad_reply = True
         # One shared client → HTTP keepalive, so extract's many calls per brief reuse connections
         # instead of redoing the TLS handshake every time. Auth is set per-request (per-key), not
         # on the client. Caller closes it (async with / aclose).
@@ -247,6 +291,7 @@ class LLMClient:
             # cool_for/last_error get set by every failure branch below, then a single shared
             # "cool this key + rotate (or raise if out of attempts)" tail runs.
             _t0 = time.monotonic()
+            bad_reason = None
             try:
                 resp = await self._client.post(
                     self._url, json=payload, headers={"Authorization": f"Bearer {self._keys[key_i]}"}
@@ -259,6 +304,7 @@ class LLMClient:
                 cool_for = _TRANSPORT_BACKOFF_SECONDS
             else:
                 if resp.status_code == 200:
+                    _body = None
                     try:
                         _body = resp.json()
                         content = _body["choices"][0]["message"]["content"]
@@ -270,6 +316,12 @@ class LLMClient:
                     except (KeyError, IndexError, TypeError, ValueError):
                         last_error = "HTTP 200 but malformed body"
                         cool_for = _TRANSPORT_BACKOFF_SECONDS
+                        bad_reason = "bad_reply"
+                        _diag = _reply_diagnostics(_body, include_head=not self._retry_bad_reply)
+                        if _diag.get("content_missing") and _diag.get("finish_reason") == "length":
+                            bad_reason = "output_cap"
+                            last_error = "HTTP 200 but output cap reached before any content"
+                        logger.warning("[llm] %s — bad reply from %s: %s", label, self._provider, _diag["line"])
                     else:
                         try:
                             data = parse_json(content)
@@ -279,6 +331,12 @@ class LLMClient:
                             # bare ValueError must never escape complete() (callers only catch LLMError).
                             last_error = "HTTP 200 but no salvageable JSON"
                             cool_for = _TRANSPORT_BACKOFF_SECONDS
+                            bad_reason = "bad_reply"
+                            _diag = _reply_diagnostics(_body, include_head=not self._retry_bad_reply)
+                            if _diag.get("content_missing") and _diag.get("finish_reason") == "length":
+                                bad_reason = "output_cap"
+                                last_error = "HTTP 200 but output cap reached before any content"
+                            logger.warning("[llm] %s — bad reply from %s: %s", label, self._provider, _diag["line"])
                         else:
                             thought = extract_thought(content)
                             _llm_ms = int((time.monotonic() - _t0) * 1000)
@@ -289,6 +347,10 @@ class LLMClient:
                                 model=_model if isinstance(_model, str) and _model else self._model,
                                 provider=self._provider,
                             )
+                    if bad_reason and not self._retry_bad_reply:
+                        err = LLMError(f"LLM failed ({self._model}). Last error: {last_error}", attempts=attempt)
+                        err.reason = bad_reason
+                        raise err
                 elif resp.status_code == 429:
                     cool_for, kind = _retry_plan(resp.text or "", resp.headers.get("retry-after"))
                     cool_for = cool_for if cool_for is not None else _RATE_LIMIT_BACKOFF_SECONDS
@@ -306,8 +368,11 @@ class LLMClient:
                            label, key_i, last_error, len(system) + len(user), cool_for)
             self._cooldown_until[key_i] = time.monotonic() + cool_for
             if attempt >= max_attempts:
-                raise LLMError(f"LLM failed after {attempt} attempts ({self._model}). "
+                err = LLMError(f"LLM failed after {attempt} attempts ({self._model}). "
                                f"Last error: {last_error}", attempts=attempt)
+                if bad_reason:
+                    err.reason = bad_reason
+                raise err
 
     async def _cooldown(self, seconds: float, reason: str, label: str) -> None:
         """Sleep `seconds`, logging a countdown to the live console so a 429 isn't a silent stall."""
@@ -323,11 +388,13 @@ class LLMClient:
 
 
 def build_task_llm_client(settings: Settings, tier: str, *, max_output_tokens: int | None = None,
-                          deadline_seconds: float | None = None) -> LLMClient:
+                          deadline_seconds: float | None = None, reasoning: dict | None = None,
+                          retry_bad_reply: bool = True) -> LLMClient:
     """An OpenRouter client on the tier's model ("fast" or "smart"). Raises LLMError when OPENROUTER_API_KEY is unset."""
     from app.llm.openrouter_client import OpenRouterClient
 
-    return OpenRouterClient(settings, tier=tier, max_output_tokens=max_output_tokens, deadline_seconds=deadline_seconds)
+    return OpenRouterClient(settings, tier=tier, max_output_tokens=max_output_tokens, deadline_seconds=deadline_seconds,
+                            reasoning=reasoning, retry_bad_reply=retry_bad_reply)
 
 
 def build_llm_client(settings: Settings, *, tier: str = "fast") -> LLMClient:

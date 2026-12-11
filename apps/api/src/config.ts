@@ -82,6 +82,7 @@ const envSchema = z.object({
   // --- interviewiq-ai-service ---
   AI_SERVICE_BASE_URL: withDefault("http://localhost:8000"),
   AI_SERVICE_TIMEOUT_MS: int(120_000),
+  AI_SERVICE_KEEPALIVE_MS: int(600_000),
   /** Shared secret between this API and the AI service (both directions). */
   INTERNAL_API_KEY: required,
 
@@ -159,7 +160,7 @@ function toConfig(e: z.infer<typeof envSchema>) {
       codeforcesUrl: stripTrailingSlash(e.CODEFORCES_URL), atcoderUrl: stripTrailingSlash(e.ATCODER_URL), atcoderProblemsUrl: stripTrailingSlash(e.ATCODER_PROBLEMS_URL),
       codechefUrl: stripTrailingSlash(e.CODECHEF_URL), tufUrl: stripTrailingSlash(e.TUF_URL), tufApiUrl: stripTrailingSlash(e.TUF_API_URL),
     },
-    aiService: { baseUrl: stripTrailingSlash(e.AI_SERVICE_BASE_URL), timeoutMs: e.AI_SERVICE_TIMEOUT_MS },
+    aiService: { baseUrl: stripTrailingSlash(e.AI_SERVICE_BASE_URL), timeoutMs: e.AI_SERVICE_TIMEOUT_MS, keepaliveMs: e.AI_SERVICE_KEEPALIVE_MS },
     internalApiKey: e.INTERNAL_API_KEY,
      profileScoring: { schedulerEnabled: e.PROFILE_SCORING_SCHEDULER_ENABLED, policy: e.PROFILE_SCORING_POLICY, autoAssess: e.PROFILE_SCORING_AUTO_ASSESS, semanticCallsPerBatch: e.PROFILE_SCORING_SEMANTIC_CALLS_PER_BATCH },
     schedulerEnabled: e.SCHEDULER_ENABLED,

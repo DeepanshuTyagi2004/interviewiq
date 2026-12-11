@@ -19,7 +19,8 @@ class OpenRouterClient(LLMClient):
     _FATAL_STATUSES = frozenset({400, 401, 402, 403, 404})
 
     def __init__(self, settings: Settings, *, tier: str, max_output_tokens: int | None = None,
-                 deadline_seconds: float | None = None):
+                 deadline_seconds: float | None = None, reasoning: dict | None = None,
+                 retry_bad_reply: bool = True):
         if tier not in TIERS:
             raise ValueError(f"unknown LLM tier {tier!r}")
         key = settings.openrouter_api_key.strip()
@@ -32,6 +33,8 @@ class OpenRouterClient(LLMClient):
         self._fallbacks = [m for m in settings.llm_fallback_models if m != model]
         self._max_tokens = max_output_tokens
         self._deadline_seconds = deadline_seconds
+        self._reasoning = reasoning
+        self._retry_bad_reply = retry_bad_reply
 
     async def complete_full(self, system: str, user: str, *, label: str = "llm") -> LLMResult:
         """The base call, with the whole call (retries included) bounded by deadline_seconds when set."""
@@ -49,6 +52,8 @@ class OpenRouterClient(LLMClient):
             extra["models"] = [self._model, *self._fallbacks]
         if self._max_tokens:
             extra["max_tokens"] = self._max_tokens
+        if self._reasoning is not None:
+            extra["reasoning"] = self._reasoning
         return extra
 
     @property

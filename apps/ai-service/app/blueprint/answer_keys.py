@@ -19,7 +19,7 @@ from pydantic import ValidationError
 from app.blueprint import prompts as P
 from app.blueprint import store
 from app.blueprint.context import Context
-from app.blueprint.llm import run_all, structured
+from app.blueprint.llm import run_all, shared_review_llm, structured
 from app.blueprint.models import DsaAnswerKey, DsaKeyReview, KeyExtras
 from app.blueprint.selection import SlotPlan, next_fallback
 from app.blueprint.trace import RunTrace, StageError
@@ -70,23 +70,35 @@ async def _check_solution(key: DsaAnswerKey, content: dict, settings: Settings) 
     return problems
 
 
-async def _dsa_key(llm, trace: RunTrace, problem: dict, settings: Settings) -> dict:
+async def _generate(llm, trace: RunTrace, label: str, prompt: str, settings: Settings) -> DsaAnswerKey:
+    """One key-generation call. An unavailable model (a deadline or output cap that exhausted its retries) fails
+    this problem only, so build_answer_keys swaps in the slot's next candidate instead of failing the run."""
+    try:
+        return await structured(llm, trace, STAGE, label, P.KEY_SYSTEM, prompt, DsaAnswerKey, settings)
+    except StageError as exc:
+        if exc.code == "llm_unavailable":
+            raise KeyFailed(exc.message) from exc
+        raise
+
+
+async def _dsa_key(llm, trace: RunTrace, problem: dict, settings: Settings, review_llm=None, review_factory=None) -> dict:
     content = problem.get("content") or {}
     label = f"answer_key:{problem['slug']}"
-    key = await structured(llm, trace, STAGE, label, P.KEY_SYSTEM, P.dsa_key_prompt(problem), DsaAnswerKey, settings)
+    key = await _generate(llm, trace, label, P.dsa_key_prompt(problem), settings)
     problems = await _check_solution(key, content, settings)
     trace.llm(STAGE, {"label": f"sandbox:{problem['slug']}", "attempt": 1, "sandbox": True, "valid": not problems,
                       "validation_errors": problems})
     if problems:
-        key = await structured(llm, trace, STAGE, label + ":repair", P.KEY_SYSTEM,
-                               P.dsa_key_repair(problem, problems, key.model_dump(mode="json")), DsaAnswerKey, settings)
+        key = await _generate(llm, trace, label + ":repair",
+                              P.dsa_key_repair(problem, problems, key.model_dump(mode="json")), settings)
         problems = await _check_solution(key, content, settings)
         trace.llm(STAGE, {"label": f"sandbox:{problem['slug']}", "attempt": 2, "sandbox": True, "valid": not problems,
                           "validation_errors": problems})
     if problems:
         raise KeyFailed("; ".join(problems)[:400])
     key.reference_solution.verified_against_examples = True
-    return (await _review(llm, trace, problem, key, settings)).model_dump(mode="json")
+    reviewer = review_llm or (review_factory() if review_factory else llm)
+    return (await _review(reviewer, trace, problem, key, settings)).model_dump(mode="json")
 
 
 _REVIEWABLE = ("approaches", "complexity_target", "key_insights", "common_wrong_paths", "edge_cases")
@@ -108,17 +120,18 @@ def _patch_of(review: DsaKeyReview) -> dict:
     return {f: fixes[f] for f in _REVIEWABLE if fixes.get(f) is not None} if review.errors else {}
 
 
-async def _review(llm, trace: RunTrace, problem: dict, key: DsaAnswerKey, settings: Settings) -> DsaAnswerKey:
+async def _review(review_llm, trace: RunTrace, problem: dict, key: DsaAnswerKey, settings: Settings) -> DsaAnswerKey:
     """A reviewer pass over the prose the sandbox can't check (one key called an O(n) algorithm O(n^2)). Corrections
-    replace whole fields; a review that can't run leaves the key unreviewed, and unreviewed keys are not cached.
+    replace whole fields; a review that can't run (one call, no retry, no repair) leaves the key unreviewed; key_for stores it as pending.
     The decision gate may skip the pass when it is confident the key has no error."""
     label = f"answer_key:{problem['slug']}:review"
     key_json = key.model_dump(mode="json")
 
     async def call_llm():
         try:
-            return await structured(llm, trace, STAGE, label, P.KEY_REVIEW_SYSTEM,
-                                    P.dsa_key_review(problem, key_json), DsaKeyReview, settings)
+            return await structured(review_llm, trace, STAGE, label, P.KEY_REVIEW_SYSTEM,
+                                    P.dsa_key_review(problem, key_json), DsaKeyReview, settings,
+                                    transient_retries=0, quota_retries=0, repair=False)
         except StageError as exc:
             trace.llm(STAGE, {"label": label, "attempt": 0, "valid": False,
                               "validation_errors": [f"review skipped: {exc.code}"]})
@@ -166,25 +179,72 @@ async def _extras_key(llm, trace: RunTrace, problem: dict, settings: Settings, b
     return {"base": base, **extras.model_dump(mode="json")}
 
 
+async def _bump(key_id: str, error: str) -> int | None:
+    """Count a failed review; returns the attempts so far, or None when the store errored (logged, never raised)."""
+    try:
+        return await store.bump_review_attempt(key_id, error)
+    except Exception as exc:  # noqa: BLE001 - a store error never fails the prep
+        logger.warning("could not count a failed review for key %s: %s", key_id, exc)
+        return None
+
+
+async def _review_stored(review_llm, trace: RunTrace, problem: dict, key_id: str, cached: dict,
+                         settings: Settings) -> dict | None:
+    """Review a stored pending key. Returns the reviewed key (marked in the store), or None when the key is
+    unusable or the review did not complete (the attempt is counted). Shared by key_for and the sweep."""
+    try:
+        pending = DsaAnswerKey.model_validate(cached["key"])
+    except ValidationError:
+        await _bump(key_id, "stored key does not validate")
+        return None
+    done = await _review(review_llm, trace, problem, pending, settings)
+    if not done.reviewed:
+        await _bump(key_id, "review did not complete")
+        return None
+    key = done.model_dump(mode="json")
+    try:
+        await store.mark_key_reviewed(key_id, key)
+    except Exception as exc:  # noqa: BLE001 - a store error never fails the prep
+        logger.warning("could not mark key %s reviewed: %s", key_id, exc)
+    return key
+
+
 async def key_for(llm, trace: RunTrace, problem: dict, settings: Settings, *, bypass_cache: bool,
-                  band: str = "early") -> tuple[dict, bool]:
+                  band: str = "early", review_llm=None) -> tuple[dict, bool]:
     """(key, cache_hit). Raises KeyFailed when a DSA solution can't reproduce its examples. Non-DSA keys are
-    per level band."""
+    per level band. A verified DSA key whose review failed is stored `pending` and used unreviewed; a later
+    run reviews the stored key instead of regenerating it."""
     version = P.key_version(problem["round_type"], band)
     key_id = store.answer_key_id(problem["round_type"], problem["slug"], problem.get("content_hash"), version)
+    is_dsa = problem["round_type"] in ("dsa", "online-assessment")
+    holder = {"llm": review_llm}
+
+    def get_review():
+        """The review client, built only when a review will actually run (not on a plain cache hit)."""
+        if holder["llm"] is None:
+            holder["llm"] = shared_review_llm(settings)
+        return holder["llm"]
+
     if not bypass_cache:
         cached = await store.get_answer_key(key_id)
         if cached:
-            return cached["key"], True
-    if problem["round_type"] in ("dsa", "online-assessment"):
-        key = await _dsa_key(llm, trace, problem, settings)
-        if not key.get("reviewed"):
-            return key, False          # used for this run, regenerated (and reviewed) next time
+            if cached.get("review_state") != "pending":
+                return cached["key"], True     # reviewed, review_failed or legacy (no state)
+            done = await _review_stored(get_review(), trace, problem, key_id, cached, settings)
+            return (done or cached["key"]), True
+    if is_dsa:
+        key = await _dsa_key(llm, trace, problem, settings, review_llm, get_review)
+        reviewed = bool(key.get("reviewed"))
     else:
         key = await _extras_key(llm, trace, problem, settings, band)
-    await store.save_answer_key({"key_id": key_id, "round_type": problem["round_type"], "slug": problem["slug"],
-                                 "content_hash": problem.get("content_hash"), "key_version": version,
-                                 "key": key, "created_at": store.iso()})
+        reviewed = True
+    doc = {"key_id": key_id, "round_type": problem["round_type"], "slug": problem["slug"],
+           "content_hash": problem.get("content_hash"), "key_version": version,
+           "key": key, "created_at": store.iso()}
+    if reviewed:
+        await store.save_answer_key(doc)
+    else:
+        await store.save_pending_answer_key(doc)
     return key, False
 
 
@@ -229,3 +289,29 @@ async def build_answer_keys(ctx: Context, plans: list[SlotPlan], llm, trace: Run
 
     results = await run_all([one(p) for p in plans])
     return dict(results)
+
+
+async def review_pending_keys(settings: Settings, *, limit: int, review_llm=None) -> dict:
+    """Background sweep: review stored pending keys, oldest first, one at a time. A throwaway RunTrace is
+    never flushed, so no run document is written. A key whose third review fails becomes `review_failed`."""
+    counts = {"reviewed": 0, "failed": 0, "gave_up": 0}
+    review_llm = review_llm or shared_review_llm(settings)
+    seen: set[str] = set()     # a key is attempted once per sweep, whatever the store does with it
+    for doc in await store.pending_answer_keys(limit):
+        key_id = doc["key_id"]
+        if key_id in seen:
+            continue
+        seen.add(key_id)
+        problem = await store.bank_problem(doc.get("round_type"), doc.get("slug"))
+        if not problem or not problem.get("content"):
+            attempts = await _bump(key_id, "bank problem is gone or has no content") or 0
+        else:
+            trace = RunTrace("key-review-sweep")
+            if await _review_stored(review_llm, trace, problem, key_id, doc, settings):
+                counts["reviewed"] += 1
+                continue
+            attempts = int(doc.get("review_attempts") or 0) + 1
+        counts["failed"] += 1
+        if attempts >= store.MAX_REVIEW_ATTEMPTS:
+            counts["gave_up"] += 1
+    return counts

@@ -29,7 +29,7 @@ def test_research_job_is_scheduled_weekly_on_the_configured_cron():
 def test_no_research_job_without_a_runner():
     sched = create_scheduler(exa=object(), settings=Settings(_env_file=None))
     assert sched.get_job("company-research") is None
-    assert sched.get_jobs() == []
+    assert all(j.id != "company-research" for j in sched.get_jobs())
 
 
 def test_startup_does_not_launch_detailed_brief_generation(monkeypatch):

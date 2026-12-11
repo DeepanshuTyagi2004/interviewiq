@@ -206,3 +206,253 @@ def test_the_saved_persona_seniority_is_the_drawn_title_whatever_the_model_retur
         assert f"The persona's seniority is {wanted}." in llm.calls[0][1]
         assert ("Who this interviewer is" in llm.calls[0][1]) == bool(pack.archetype)
     assert pack_for("dsa").focuses == () and pack_for("system-design").focuses
+
+
+# ---------------------------------------------------------------- overlapped stages (persona + personalization beside the keys)
+
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from app.blueprint.selection import SlotPlan
+from app.blueprint.shapes import choose_shape
+from app.blueprint.trace import StageError
+
+
+class _OverlapSettings(_Settings):
+    blueprint_run_timeout_seconds = 30
+    blueprint_max_parallel_runs = 2
+    blueprint_overlap_stages = True
+
+
+class _Stop(Exception):
+    """Raised by the fake playbook stage: everything this test is about happened before it."""
+
+
+def _plan(slot_id: str, title: str) -> SlotPlan:
+    return SlotPlan(slot_id=slot_id, kind="core", order=0, purpose="p",
+                    pick=SimpleNamespace(slug=title.lower().replace(" ", "-"), title=title, round_type="dsa"))
+
+
+def _wire(monkeypatch, *, keys_delay=0.0, persona_delay=0.0, pers_delay=0.0, swap=False, pers_error=None):
+    """Patch every collaborator of `_pipeline` that touches a store or an LLM; returns the shared event record."""
+    rec = {"events": [], "persona_kwargs": [], "planned": [], "reads": [], "keys_cancelled": False}
+    shape = choose_shape("fixed-seed", "dsa", None)
+
+    async def noop(*a, **k):
+        return None
+
+    async def current(session_id):
+        return None
+
+    async def other(*a, **k):
+        return set()
+
+    async def load_pool(*a, **k):
+        return []
+
+    plans = [_plan("core-1", "Two Sum"), _plan("core-2", "Valid Parentheses")]
+    monkeypatch.setattr(store, "update_run", noop)
+    monkeypatch.setattr(store, "current_blueprint", current)
+    monkeypatch.setattr(store, "active_slugs_for_candidate", other)
+    monkeypatch.setattr(store, "persona_names_for_candidate", other)
+    monkeypatch.setattr(pipeline.S, "load_pool", load_pool)
+    monkeypatch.setattr(pipeline.S, "select", lambda *a, **k: (plans, {}))
+    monkeypatch.setattr(pipeline, "shared_llm", lambda settings: object())
+
+    async def pick_shape(*a, **k):
+        rec["reads"].append("shape")
+        return shape
+
+    async def pick_realism(*a, **k):
+        rec["reads"].append("realism")
+        return 123, None
+
+    async def pick_traits(*a, **k):
+        rec["reads"].append("traits")
+        return {}
+
+    async def pick_focus(*a, **k):
+        rec["reads"].append("focus")
+        return None
+
+    async def pick_habits(*a, **k):
+        rec["reads"].append("habits")
+        return SimpleNamespace(model_dump=lambda mode=None: {})
+
+    for name, fn in (("pick_shape", pick_shape), ("pick_realism", pick_realism), ("pick_traits", pick_traits),
+                     ("pick_focus", pick_focus), ("pick_habits", pick_habits)):
+        monkeypatch.setattr(pipeline, name, fn)
+
+    async def keys(ctx, plans_, llm, trace, settings):
+        rec["events"].append(("keys_start", time.monotonic()))
+        try:
+            await asyncio.sleep(keys_delay)
+        except asyncio.CancelledError:
+            rec["keys_cancelled"] = True
+            raise
+        if swap:
+            plans_[0].pick = SimpleNamespace(slug="swapped-in", title="Swapped In", round_type="dsa")
+            plans_[0].swaps.append({"slug": "two-sum", "reason": "key failed"})
+        rec["events"].append(("keys_end", time.monotonic()))
+        return {}
+
+    async def persona(ctx, arc, llm, trace, settings, **kw):
+        rec["events"].append(("persona_start", time.monotonic()))
+        rec["persona_kwargs"].append({"arc": arc, **kw})
+        await asyncio.sleep(persona_delay)
+        return SimpleNamespace(persona=SimpleNamespace(name="Asha", style="warm"), model_dump=lambda mode=None: {})
+
+    async def personalization(ctx, llm, trace, settings, planned=None, seed=""):
+        rec["events"].append(("pers_start", time.monotonic()))
+        rec["planned"].append(list(planned or []))
+        await asyncio.sleep(pers_delay)
+        if pers_error is not None:
+            raise pers_error
+        n = len(rec["planned"])
+        return SimpleNamespace(rapport_hooks=[], resume_probes=[], round_questions=[],
+                               model_dump=lambda mode=None: {"call": n, "rapport_hooks": [], "resume_probes": [],
+                                                            "round_questions": []})
+
+    async def playbooks(*a, **k):
+        raise _Stop()
+
+    monkeypatch.setattr(pipeline, "build_answer_keys", keys)
+    monkeypatch.setattr(pipeline, "persona_stage", persona)
+    monkeypatch.setattr(pipeline, "personalization_stage", personalization)
+    monkeypatch.setattr(pipeline, "playbook_stage", playbooks)
+    return rec
+
+
+def _run_pipeline(settings) -> RunTrace:
+    trace = RunTrace("r-overlap")
+    with pytest.raises(_Stop):
+        asyncio.run(pipeline._pipeline("r-overlap", request(), settings, trace))
+    return trace
+
+
+def test_persona_and_personalization_overlap_answer_keys(monkeypatch):
+    rec = _wire(monkeypatch, keys_delay=0.3, persona_delay=0.2, pers_delay=0.2)
+    t0 = time.monotonic()
+    _run_pipeline(_OverlapSettings())
+    assert time.monotonic() - t0 < 0.6  # sequential would be at least 0.7 s
+    at = dict(rec["events"])
+    assert at["persona_start"] < at["keys_end"] and at["pers_start"] < at["keys_end"]
+
+
+def test_swap_reruns_personalization_on_final_titles(monkeypatch):
+    rec = _wire(monkeypatch, swap=True)
+    trace = _run_pipeline(_OverlapSettings())
+    assert rec["planned"] == [["Two Sum", "Valid Parentheses"], ["Swapped In", "Valid Parentheses"]]
+    # the stored personalization is the one from the final call
+    assert trace._stage("personalization")["detail"]["personalization"]["call"] == 2
+    # the time plan does not depend on which problem fills a slot, so persona is not re-run
+    assert len(rec["persona_kwargs"]) == 1
+
+
+def test_overlapped_stage_failure_records_that_stage(monkeypatch):
+    rec = _wire(monkeypatch, keys_delay=0.5, pers_delay=0.05, pers_error=StageError("llm_unavailable", "personalization: down"))
+    finished = {}
+
+    async def finish_run(run_id, status, payload, retention, keep=False):
+        finished.update(status=status, payload=payload)
+
+    monkeypatch.setattr(store, "finish_run", finish_run)
+    asyncio.run(pipeline._execute("r-overlap", request(), _OverlapSettings()))
+    assert finished["status"] == "failed"
+    assert finished["payload"]["error"]["stage"] == "personalization"
+    assert rec["keys_cancelled"] is True
+
+
+def test_failing_stage_is_the_latest_started_running_stage():
+    trace = RunTrace("r")
+    assert trace.failing_stage() is None
+    trace.stages[2]["status"] = "running"
+    trace._t0["answer_keys"] = 1.0
+    trace.stages[3]["status"] = "running"
+    trace._t0["persona"] = 2.0
+    assert trace.failing_stage() == trace.stages[3]["id"]
+
+
+def test_blueprint_identical_to_sequential_when_no_swap(monkeypatch):
+    """Same persona inputs, same personalization input and the same store reads, in the same order, with the overlap on or off."""
+    results = []
+    for overlap in (True, False):
+        rec = _wire(monkeypatch)
+        settings = _OverlapSettings()
+        settings.blueprint_overlap_stages = overlap
+        _run_pipeline(settings)
+        results.append(rec)
+    on, off = results
+    assert on["reads"] == off["reads"]
+    assert on["planned"] == off["planned"]
+    assert on["persona_kwargs"] == off["persona_kwargs"]
+    assert len(on["persona_kwargs"]) == 1 and len(off["persona_kwargs"]) == 1
+
+
+def _status(trace_holder: dict, sid: str) -> str:
+    return next(s["status"] for s in trace_holder["stages"] if s["id"] == sid)
+
+
+def _execute_capturing(monkeypatch):
+    """Run `_execute`, returning the finish payload and the final stage statuses (via the flushed run document)."""
+    finished, snap = {}, {"stages": []}
+
+    async def update_run(run_id, patch):
+        if "stages" in patch:
+            snap["stages"] = [dict(s) for s in patch["stages"]]
+
+    async def finish_run(run_id, status, payload, retention, keep=False):
+        finished.update(status=status, payload=payload)
+
+    monkeypatch.setattr(store, "update_run", update_run)
+    monkeypatch.setattr(store, "finish_run", finish_run)
+    asyncio.run(pipeline._execute("r-overlap", request(), _OverlapSettings()))
+    return finished, snap
+
+
+def test_a_timeout_in_an_overlapped_stage_is_recorded_on_it_and_siblings_are_closed(monkeypatch):
+    _wire(monkeypatch, keys_delay=0.5, pers_delay=0.5)
+
+    async def persona(ctx, arc, llm, trace, settings, **kw):
+        await asyncio.sleep(0.05)
+        raise TimeoutError("persona call timed out")
+
+    monkeypatch.setattr(pipeline, "persona_stage", persona)
+    finished, snap = _execute_capturing(monkeypatch)
+    assert finished["status"] == "failed" and finished["payload"]["error"]["stage"] == "persona"
+    assert _status(snap, "persona") == "failed"
+    assert _status(snap, "answer_keys") != "running" and _status(snap, "personalization") != "running"
+
+
+def test_a_plain_error_in_answer_keys_is_recorded_on_answer_keys(monkeypatch):
+    _wire(monkeypatch, persona_delay=0.3, pers_delay=0.3)
+
+    async def keys(ctx, plans_, llm, trace, settings):
+        await asyncio.sleep(0.05)
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(pipeline, "build_answer_keys", keys)
+    finished, snap = _execute_capturing(monkeypatch)
+    assert finished["payload"]["error"]["stage"] == "answer_keys"
+    assert _status(snap, "answer_keys") == "failed"
+    assert _status(snap, "persona") != "running" and _status(snap, "personalization") != "running"
+
+
+def test_concurrent_flushes_reach_the_store_in_call_order(monkeypatch):
+    order = []
+
+    async def update_run(run_id, patch):
+        marker = len(order)
+        await asyncio.sleep(0.05 if marker == 0 else 0)  # the first write is slow; an unlocked second would overtake it
+        order.append(marker)
+
+    monkeypatch.setattr(store, "update_run", update_run)
+    trace = RunTrace("r")
+
+    async def go():
+        await asyncio.gather(trace.flush(), trace.flush())
+
+    asyncio.run(go())
+    assert order == [0, 1]

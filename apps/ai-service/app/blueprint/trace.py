@@ -3,6 +3,7 @@ details and every LLM call (prompts, raw reply, validation, repairs, provider, t
 Kept in memory during the run and flushed to `blueprint_runs` at each stage transition."""
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import Any
 
@@ -15,10 +16,11 @@ _MAX_TEXT = 30_000
 class StageError(Exception):
     """A run failure with a stable code (spec §12)."""
 
-    def __init__(self, code: str, message: str, partial=None):
+    def __init__(self, code: str, message: str, partial=None, stage: str | None = None):
         super().__init__(f"{code}: {message}")
         self.code = code
         self.message = message
+        self.stage = stage  # the stage that failed, when known (stages can overlap, so the run cannot infer it)
         self.partial = partial  # the last schema-valid output that failed only the extra check, if any
 
 
@@ -38,12 +40,22 @@ class RunTrace:
         ]
         self._t0: dict[str, float] = {}
         self.current: str | None = None
+        self._flush_lock = asyncio.Lock()  # overlapped stages flush concurrently; writes must reach the store in call order
 
     def _stage(self, stage_id: str) -> dict:
         return next(s for s in self.stages if s["id"] == stage_id)
 
+    def failing_stage(self) -> str | None:
+        """The stage to blame for a failure outside a stage's own handler: the most recently started stage still
+        running (stages can overlap, so `current` alone may name a sibling that was merely cancelled)."""
+        running = [s["id"] for s in self.stages if s["status"] == "running"]
+        if not running:
+            return self.current
+        return max(running, key=lambda sid: self._t0.get(sid, 0.0))
+
     async def flush(self) -> None:
-        await store.update_run(self.run_id, {"stages": self.stages, "stage": self.current})
+        async with self._flush_lock:
+            await store.update_run(self.run_id, {"stages": self.stages, "stage": self.current})
 
     async def start(self, stage_id: str) -> None:
         st = self._stage(stage_id)

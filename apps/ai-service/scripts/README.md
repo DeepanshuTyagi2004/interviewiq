@@ -10,6 +10,7 @@ Developer and operations scripts for the ai-service. None is imported by the ser
 - `interviewer_text_session.py`: interactive text-to-text rehearsal of the live interviewer.
 - `interviewer_latency_spike.py`: time to first token for the talker on OpenRouter (`--session <id>`).
 - `judge_blueprints.py`: judges finished blueprints as a senior interviewer would (`DIMENSIONS`, `judge()`, `report()`).
+- `prebuild_answer_keys.py`: builds missing answer keys ahead of prep (`--dry-run`, `--limit 20`, `--all`, `--round-type`, `--slug`, `--concurrency`, `--review-pending`); spends OpenRouter credit unless `--dry-run`.
 - `eval_decision_gates.py`: evaluates a decision gate (would Jev have let us skip LLM calls without losing real work).
 - `review_question_sample.py`: prints generated problems for human review.
 - `deploy-worker.sh`: stages a clean copy of the service for LiveKit Cloud (`pnpm deploy:worker`; `livekit.toml` holds the agent id).

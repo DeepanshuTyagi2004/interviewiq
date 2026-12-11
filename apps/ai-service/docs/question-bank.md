@@ -55,6 +55,8 @@ refuses to write DSA content unless the status is `verified`, and any content un
 with two readable examples (about 1,080 problems; tree/linked-list problems are skipped). The model
 rewords the statement and writes hints, follow-ups, edge cases and tags; the two examples are the
 source's own (validated) and are never model-written; the model supplies only their explanations.
+Answer keys can also be built ahead of any booking with `scripts/prebuild_answer_keys.py` (`--dry-run` counts what is missing per round type, `--limit 20` is the default batch, `--all` builds every missing key, `--review-pending` reviews stored pending DSA keys); DSA and online-assessment keys are one per problem, the other round types one per level band.
+
 Solutions, approaches and the rubric are built at round-preparation time and cached (the interview blueprint's answer keys, `app/blueprint/answer_keys.py`, spec `docs/superpowers/specs/2026-10-07-interview-blueprint-design.md`), so the bank stores
 none of them. Problems without a source statement are not generated unless
 `QUESTION_CONTENT_ALLOW_UNGROUNDED=true`, in which case they must pass the full proof (optimal and

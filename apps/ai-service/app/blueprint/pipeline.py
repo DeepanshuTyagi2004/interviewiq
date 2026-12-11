@@ -16,7 +16,7 @@ from app.blueprint import selection as S
 from app.blueprint import store
 from app.blueprint.answer_keys import build_answer_keys
 from app.blueprint.context import build_context, has_problem_floor
-from app.blueprint.llm import build_blueprint_llm
+from app.blueprint.llm import build_blueprint_llm, close_shared_review_llm, run_all
 from app.blueprint.models import Blueprint, BlueprintRunRequest, RulesBlock
 from app.blueprint.policies import policies as policy_template
 from app.blueprint.shapes import Shape, choose_shape, shape_by_id
@@ -124,6 +124,7 @@ async def close_shared_llm() -> None:
     if _LLM is not None:
         await _LLM.aclose()
         _LLM = None
+    await close_shared_review_llm()
 
 
 # ---------------------------------------------------------------- fingerprint
@@ -216,23 +217,28 @@ async def _execute(run_id: str, req: BlueprintRunRequest, settings: Settings) ->
             async with asyncio.timeout(settings.blueprint_run_timeout_seconds):
                 outcome = await _pipeline(run_id, req, settings, trace)
     except asyncio.CancelledError:
-        await trace.fail(trace.current, "cancelled", "cancelled")
+        await trace.fail(trace.failing_stage(), "cancelled", "cancelled")
         await store.finish_run(run_id, "cancelled", {"error": {"code": "cancelled", "message": "cancelled"}}, retention)
         return
-    except TimeoutError:
+    except TimeoutError as exc:
         msg = f"the run exceeded {settings.blueprint_run_timeout_seconds:g}s"
-        await trace.fail(trace.current, "timeout", msg)
-        await store.finish_run(run_id, "failed", {"error": {"code": "timeout", "message": msg}}, retention)
+        timed_out = getattr(exc, "stage", None) or trace.failing_stage()
+        if getattr(exc, "stage", None):  # a TimeoutError raised inside a stage, not the run's own ceiling
+            msg = f"{exc}" or "timed out"
+        await trace.fail(timed_out, "timeout", msg)
+        await store.finish_run(run_id, "failed", {"error": {"code": "timeout", "message": msg, "stage": timed_out}}, retention)
         return
     except StageError as exc:
-        logger.warning("[blueprint] run %s failed at %s: %s", run_id, trace.current, exc)
-        await trace.fail(trace.current, exc.code, exc.message)
-        await store.finish_run(run_id, "failed", {"error": {"code": exc.code, "message": exc.message, "stage": trace.current}}, retention)
+        failed_stage = exc.stage or trace.failing_stage()
+        logger.warning("[blueprint] run %s failed at %s: %s", run_id, failed_stage, exc)
+        await trace.fail(failed_stage, exc.code, exc.message)
+        await store.finish_run(run_id, "failed", {"error": {"code": exc.code, "message": exc.message, "stage": failed_stage}}, retention)
         return
     except Exception as exc:  # noqa: BLE001 — a bug must fail the run, never wedge it
         logger.exception("[blueprint] run %s crashed", run_id)
-        await trace.fail(trace.current, "internal_error", f"{type(exc).__name__}: {exc}")
-        await store.finish_run(run_id, "failed", {"error": {"code": "internal_error", "message": f"{type(exc).__name__}: {exc}"}}, retention)
+        crashed = getattr(exc, "stage", None) or trace.failing_stage()
+        await trace.fail(crashed, "internal_error", f"{type(exc).__name__}: {exc}")
+        await store.finish_run(run_id, "failed", {"error": {"code": "internal_error", "message": f"{type(exc).__name__}: {exc}", "stage": crashed}}, retention)
         return
     elapsed = int((asyncio.get_running_loop().time() - started) * 1000)
     await store.finish_run(run_id, "completed", {**outcome, "duration_ms": elapsed}, retention,
@@ -268,48 +274,104 @@ async def _pipeline(run_id: str, req: BlueprintRunRequest, settings: Settings, t
 
     llm = shared_llm(settings)
 
-    # 3. answer keys (may swap problems; the selection trace is updated in place)
-    await trace.start("answer_keys")
-    keyed = await build_answer_keys(ctx, plans, llm, trace, settings)
-    trace.note("selection", slots=[p.trace() for p in plans])
-    hits = sum(1 for v in keyed.values() if v["answer_key"]["cache_hit"])
-    await trace.done("answer_keys", summary={"hits": hits, "misses": len(keyed) - hits,
-                                             "swaps": sum(len(p.swaps) for p in plans)},
-                     detail={"keys": {sid: {"slug": v["problem"]["slug"], **v["answer_key"]} for sid, v in keyed.items()}})
+    overlap = settings.blueprint_overlap_stages
 
-    # 4. persona + arc
-    await trace.start("persona")
-    core_slots = sum(1 for p in plans if p.kind == "core" and not is_culture_slot(p.slot_id))
-    culture_slots = sum(1 for p in plans if p.kind == "core" and is_culture_slot(p.slot_id))
-    shape = await pick_shape(ctx, seed, req.session.candidate_id, session_id)
-    # The realism seed comes first: the arc owns the conversation's order, and the draw that varies it (the classic opening's
-    # framing/introduction swap) belongs to the seed, so the arc, the persona's phase guidance and the outline agree.
-    realism_seed, kept_traits = await pick_realism(session_id)
-    arc, per_slot, deep_dive = plan_arc(ctx, core_slots, culture_slots, shape=shape, swap_intro=R.swap_intro(realism_seed))
-    core_mins = next(a.timebox_mins for a in arc if a.phase == "core")
-    culture_mins = culture_minutes(core_mins, culture_slots, ctx.extra_part, has_problem_floor(ctx.round_type, ctx.family, ctx.duration_mins), ctx.extra_part and ctx.family == "lld")
-    timeboxes = {p.slot_id: culture_mins if is_culture_slot(p.slot_id) else per_slot for p in plans}
-    bonus = bonus_slots(plans, timeboxes, core_mins, deep_dive)
-    had = await store.persona_names_for_candidate(req.session.candidate_id, session_id) if session_id else set()
-    pack, band = pack_for(ctx.round_type), band_for(ctx.level)
-    traits = await pick_traits(realism_seed, shape.shape_id, req.session.candidate_id, session_id, kept_traits, pack)
-    seniority = R.draw_seniority(realism_seed, pack, band, ctx.level)
-    focus = await pick_focus(realism_seed, pack, band, req.session.candidate_id, session_id)
-    habits = await pick_habits(realism_seed, traits, req.session.candidate_id, session_id)
-    persona = await persona_stage(ctx, arc, llm, trace, settings, seed=seed, exclude_names=had, shape=shape, traits=traits,
-                                  pack=pack, band=band, seniority=seniority, time_plan=time_plan(ctx, plans, per_slot, culture_mins, deep_dive, core_mins))
-    await trace.done("persona", summary={"name": persona.persona.name, "style": persona.persona.style, "traits": traits},
-                     detail={"persona": persona.model_dump(mode="json"), "arc": [a.model_dump() for a in arc],
-                             "realism_seed": realism_seed, "traits": traits})
+    async def tagged(stage: str, coro):
+        """Name the stage on a StageError so a failure is recorded against it even while stages overlap."""
+        try:
+            return await coro
+        except Exception as exc:  # noqa: BLE001 — any failure inside an overlapped stage belongs to that stage
+            if getattr(exc, "stage", None) is None:
+                exc.stage = stage
+            raise
+
+    # 3. answer keys (may swap problems; the selection trace is updated in place)
+    async def keys_stage() -> dict:
+        await trace.start("answer_keys")
+        keyed = await build_answer_keys(ctx, plans, llm, trace, settings)
+        trace.note("selection", slots=[p.trace() for p in plans])
+        hits = sum(1 for v in keyed.values() if v["answer_key"]["cache_hit"])
+        await trace.done("answer_keys", summary={"hits": hits, "misses": len(keyed) - hits,
+                                                 "swaps": sum(len(p.swaps) for p in plans)},
+                         detail={"keys": {sid: {"slug": v["problem"]["slug"], **v["answer_key"]} for sid, v in keyed.items()}})
+        return keyed
+
+    # 4. persona + arc. Nothing the persona needs depends on the answer keys except the planned titles in personalization and the
+    # time plan (which reads only slot kinds and ids, never the pick), so with overlap on its inputs are drawn here, in the same
+    # order and from the same store reads as in the sequential run, before the keys start.
+    async def persona_inputs() -> dict:
+        core_slots = sum(1 for p in plans if p.kind == "core" and not is_culture_slot(p.slot_id))
+        culture_slots = sum(1 for p in plans if p.kind == "core" and is_culture_slot(p.slot_id))
+        shape = await pick_shape(ctx, seed, req.session.candidate_id, session_id)
+        # The realism seed comes first: the arc owns the conversation's order, and the draw that varies it (the classic opening's
+        # framing/introduction swap) belongs to the seed, so the arc, the persona's phase guidance and the outline agree.
+        realism_seed, kept_traits = await pick_realism(session_id)
+        arc, per_slot, deep_dive = plan_arc(ctx, core_slots, culture_slots, shape=shape, swap_intro=R.swap_intro(realism_seed))
+        core_mins = next(a.timebox_mins for a in arc if a.phase == "core")
+        culture_mins = culture_minutes(core_mins, culture_slots, ctx.extra_part, has_problem_floor(ctx.round_type, ctx.family, ctx.duration_mins), ctx.extra_part and ctx.family == "lld")
+        timeboxes = {p.slot_id: culture_mins if is_culture_slot(p.slot_id) else per_slot for p in plans}
+        bonus = bonus_slots(plans, timeboxes, core_mins, deep_dive)
+        had = await store.persona_names_for_candidate(req.session.candidate_id, session_id) if session_id else set()
+        pack, band = pack_for(ctx.round_type), band_for(ctx.level)
+        traits = await pick_traits(realism_seed, shape.shape_id, req.session.candidate_id, session_id, kept_traits, pack)
+        seniority = R.draw_seniority(realism_seed, pack, band, ctx.level)
+        focus = await pick_focus(realism_seed, pack, band, req.session.candidate_id, session_id)
+        habits = await pick_habits(realism_seed, traits, req.session.candidate_id, session_id)
+        return {"shape": shape, "realism_seed": realism_seed, "arc": arc, "per_slot": per_slot, "deep_dive": deep_dive,
+                "core_mins": core_mins, "culture_mins": culture_mins, "timeboxes": timeboxes, "bonus": bonus, "had": had,
+                "pack": pack, "band": band, "traits": traits, "seniority": seniority, "focus": focus, "habits": habits}
+
+    def current_time_plan(pi: dict) -> str:
+        return time_plan(ctx, plans, pi["per_slot"], pi["culture_mins"], pi["deep_dive"], pi["core_mins"])
+
+    async def persona_run(pi: dict, planned_time_plan: str):
+        await trace.start("persona")
+        persona = await tagged("persona", persona_stage(
+            ctx, pi["arc"], llm, trace, settings, seed=seed, exclude_names=pi["had"], shape=pi["shape"], traits=pi["traits"],
+            pack=pi["pack"], band=pi["band"], seniority=pi["seniority"], time_plan=planned_time_plan))
+        await trace.done("persona", summary={"name": persona.persona.name, "style": persona.persona.style, "traits": pi["traits"]},
+                         detail={"persona": persona.model_dump(mode="json"), "arc": [a.model_dump() for a in pi["arc"]],
+                                 "realism_seed": pi["realism_seed"], "traits": pi["traits"]})
+        return persona
 
     # 5. personalization
-    await trace.start("personalization")
-    personalization = await personalization_stage(ctx, llm, trace, settings,
-                                                  planned=[p.pick.title for p in plans if p.pick], seed=seed)
-    await trace.done("personalization", summary={"rapport_hooks": len(personalization.rapport_hooks),
-                                                 "resume_probes": len(personalization.resume_probes),
-                                                 "round_questions": len(personalization.round_questions)},
-                     detail={"personalization": personalization.model_dump(mode="json")})
+    async def personalization_run(planned: list[str], rerun: bool = False):
+        await trace.start("personalization")
+        personalization = await tagged("personalization", personalization_stage(ctx, llm, trace, settings, planned=planned, seed=seed))
+        await trace.done("personalization", summary={"rapport_hooks": len(personalization.rapport_hooks),
+                                                     "resume_probes": len(personalization.resume_probes),
+                                                     "round_questions": len(personalization.round_questions),
+                                                     **({"rerun": "a problem was swapped after its answer key failed"} if rerun else {})},
+                         detail={"personalization": personalization.model_dump(mode="json")})
+        return personalization
+
+    if overlap:
+        pi = await persona_inputs()
+        planned_titles = [p.pick.title for p in plans if p.pick]  # build_answer_keys mutates plan.pick: snapshot before it runs
+        planned_time_plan = current_time_plan(pi)
+        try:
+            keyed, persona, personalization = await run_all([
+                tagged("answer_keys", keys_stage()), persona_run(pi, planned_time_plan), personalization_run(planned_titles)])
+        except Exception as exc:
+            # run_all has cancelled the siblings; close them so none stays "running" (the failed stage is closed by `_execute`).
+            failed = getattr(exc, "stage", None)
+            for sid in ("answer_keys", "persona", "personalization"):
+                if sid != failed and trace._stage(sid)["status"] == "running":
+                    await trace.fail(sid, "cancelled", f"cancelled: {failed} failed" if failed else "cancelled: run failed")
+            raise
+        final_titles = [p.pick.title for p in plans if p.pick]
+        if any(p.swaps for p in plans) and final_titles != planned_titles:
+            personalization = await personalization_run(final_titles, rerun=True)
+        final_time_plan = current_time_plan(pi)
+        if final_time_plan != planned_time_plan:
+            persona = await persona_run(pi, final_time_plan)
+    else:
+        keyed = await tagged("answer_keys", keys_stage())
+        pi = await persona_inputs()
+        persona = await persona_run(pi, current_time_plan(pi))
+        personalization = await personalization_run([p.pick.title for p in plans if p.pick])
+    shape, realism_seed, arc, deep_dive = pi["shape"], pi["realism_seed"], pi["arc"], pi["deep_dive"]
+    timeboxes, bonus, traits, habits, focus = pi["timeboxes"], pi["bonus"], pi["traits"], pi["habits"], pi["focus"]
 
     # The realism plan: the outline needs the resume probes and the round's questions, so it is drawn here; it is validated against the
     # round as planned and dropped (None, logged) when invalid.

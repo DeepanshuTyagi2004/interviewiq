@@ -55,6 +55,7 @@ services:
         sync: false
       - key: AI_SERVICE_BASE_URL # https://interviewiq-ai-service.onrender.com
         sync: false
+      # Optional: AI_SERVICE_KEEPALIVE_MS (default 600000, 0 disables) pings the ai-service /health so it does not idle out.
       - key: INTERNAL_API_KEY # same value in the ai-service
         sync: false
       # The voice worker runs inside the ai-service container; the live page polls /interviews/live/readiness until it is up.
