@@ -29,7 +29,7 @@ function Harness({ sessionId }: { sessionId: string }) {
           drive-to-checks
         </button>
       )}
-      {state === "checks" && <ChecksView sessionId={sessionId} />}
+      {state === "checks" && <ChecksView sessionId={sessionId} interviewerReady />}
     </div>
   );
 }

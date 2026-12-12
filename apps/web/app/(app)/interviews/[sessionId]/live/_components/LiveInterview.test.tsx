@@ -5,6 +5,8 @@ import { MockLiveSession } from "@/features/interview-live/session/MockLiveSessi
 
 // LiveInterviewInner reads useRouter() unconditionally (for the `error` state's recovery
 // button) — stub it since these tests never leave the app-router-less test environment.
+// The readiness poll needs a QueryClient; these tests never read its answer.
+vi.mock("@/features/interview-live/session/useInterviewerReadiness", () => ({ useInterviewerReadiness: () => true }));
 vi.mock("next/navigation", async () => {
   const actual = await vi.importActual<typeof import("next/navigation")>("next/navigation");
   return { ...actual, useRouter: () => ({ push: vi.fn() }) };
@@ -58,7 +60,8 @@ describe("LiveInterview / PrejoinView", () => {
   it("tells the candidate the interviewer sees their cursor, typing and drawing", async () => {
     render(<LiveInterview sessionId="s1" session={new MockLiveSession()} />);
     expect(
-      screen.getByText("While you work, the interviewer sees your cursor, what you type and draw, and what you say as you do it. Your answers and code are saved for your debrief; your cursor and keystroke trail are not, only short summaries of them."),
+      // The paragraph goes on (what the interviewer notices about typing): match its opening sentences.
+      screen.getByText(/^While you work, the interviewer sees your cursor, what you type and draw, and what you say as you do it\. Your answers and code are saved for your debrief; your cursor and keystroke trail are not, only short summaries of them\./),
     ).toBeInTheDocument();
     expect(screen.getByRole("checkbox", { name: /that the interviewer sees my cursor, typing and drawing/i })).toBeInTheDocument();
     await flushMicrotasks();
