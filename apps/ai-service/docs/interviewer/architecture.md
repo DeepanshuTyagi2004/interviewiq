@@ -52,7 +52,11 @@ TalkerTurn.run (talker model, streamed)
    |   each sentence --> TalkerTurn._screen --> LeakGuard and the rules
    |   held until the tools ran: hint-like, "pulling it up" and coding-announcement sentences
    |   tool calls --> ToolExecutor.execute (refusals return a reason)
-   |   all sentences blocked: a fill line (said.neutral; "neutral:question" when they asked something)
+   |   their words since the last played turn answer the open question (conductor.answers): it is marked answered (said.mark_answered);
+   |       an answered question no longer counts toward a loop, and its words may be used again later in the round
+   |   a first sentence that restates them: dropped; its neutral acknowledgement is kept when a question follows (acknowledgement_of)
+   |   all sentences blocked: a fill line (said.neutral; "neutral:question" when they asked something; the open question itself, once,
+   |       when the turn was held back only for asking it again in the same words)
    |   blocked down to acknowledgements although it asked: one re-ask, no tools (REASK_ONE_QUESTION)
    |   a broken stream: what was said stays, an unterminated tail is dropped
    v

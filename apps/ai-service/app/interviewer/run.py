@@ -25,7 +25,7 @@ from app.interviewer.closing import (is_acknowledgement, asked_for_walkthrough, 
                                      closes_coding_part, asks_about_a_property, is_farewell, is_line_check, leaves_the_part, matches_probe, moves_to_another_problem,
                                      needs_no_reply, promised_topic, promises_to_return, refusal_points, says_done_coding, says_starting_to_code, says_the_problem_line, starts_coding)
 from app.interviewer.change_decision import DECISION_TEMPERATURE, DECISION_TIMEOUT_S, decide_change, fallback_action
-from app.interviewer.conductor import (AWAY_LINE_WORDS_PER_S, gives_evidence, HOLD_BREAKERS, ORDER_SPACING_S, SET_ASIDE_ORDERS, TIMER_ORDERS, URGENT_ORDERS,
+from app.interviewer.conductor import (AWAY_LINE_WORDS_PER_S, answers, gives_evidence, HOLD_BREAKERS, ORDER_SPACING_S, SET_ASIDE_ORDERS, TIMER_ORDERS, URGENT_ORDERS,
                                        WARNING_KINDS, Conductor, Order, Rules, is_violation_line)
 from app.interviewer.digest import digest_for_utterance, digest_idle
 from app.interviewer.director import Director, code_changed_meaningfully, turn_carries_content
@@ -308,6 +308,8 @@ class InterviewRun:
                                  fallback=deps.fallback_chat, pacing=deps.pacing, on_slow=self._on_slow,
                                  fillers=Fillers(random.Random(f"fillers:{seed_of(deps.blueprint)}"), habits_of(deps.blueprint)))
         self.talker.held_ask = lambda text: self.conductor.held_ask(text)       # a question asked as often as it may be on this problem is held (rule question_loop)
+        self.talker.is_answer = answers           # the questions they answered no longer count toward a loop (said.py)
+        self.talker.said.for_round(self.conductor.round_type)
         self._bind_lines()
         self._stale_rerun_for: int | None = None        # the position whose stale brief was already re-asked for (live round 781a1f0a)
         self.director = Director(deps.director_chat, self._director_messages, self._on_brief, self._on_director_failure,
@@ -2120,15 +2122,20 @@ class InterviewRun:
                 first.blocked = before.blocked + first.blocked
                 first.decision = first.decision or before.decision
                 shown = any(c["name"] == "show_problem" and c["result"].get("ok") for c in first.tool_calls)
+                asked_again = [b["match"] for b in first.blocked if b["rule"] == "repeat"]
                 if spoken == 0 and not (no_filler and not shown and reveal is None):
                     # Nothing the talker said could be spoken. Right after a problem goes up the only sensible line is the one that
                     # says it is there ("what do you think?" about nothing confused the candidate); otherwise a plain follow-up, or
                     # "Sure, go ahead." (or silence) when they have just said what they will do next.
                     line = (self.conductor.put_up_line(self.conductor.problem_number(), take=True) if shown
-                            else "Let me pull those up for you." if reveal is not None else self.talker.said.neutral(candidate_text or ""))
+                            else "Let me pull those up for you." if reveal is not None
+                            # (a question still open that both passes tried to ask again is said, not swapped for a neutral line: said.py `neutral`)
+                            else self.talker.said.neutral(candidate_text or "", open_asks=asked_again))
                     if line is not None:
                         spoken = 1
                         first.spoken.append(line)
+                        if line in asked_again:
+                            self.talker.said.add(line, str(turn))          # the second ask of it: a third finds two and is never said this way
                         yield line
             tail = self.talker.last
             if item.kind == "slot" and tail.spoken and not tail.interrupted and not self.finishing and hint_leadin_only(tail.spoken):

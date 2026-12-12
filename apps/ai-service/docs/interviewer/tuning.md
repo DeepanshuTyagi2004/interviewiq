@@ -94,6 +94,7 @@ Changing these is a code change with tests. Those marked *product* are owner dec
 | `MIN_THINK_S`, `MIN_THINK_FRACTION` (*product*) | 480 s, 0.6 | `conductor.py` |
 | `MIN_SECOND_PROBLEM_S`, `CHANGE_CAP`, `REFUSAL_CEILING` (*product*) | 480 s, 1, 3 | `conductor.py` |
 | `REPEAT_LIMIT_PROBLEM`, `REPEAT_LIMIT_TALK` | 2, 3 | `conductor.py` |
+| `LOOP_SHARED`, `LOOP_SHARED_OPEN` (content words two unanswered questions share to be one question; the second in design, LLD, behavioural and hiring-manager rounds: `OPEN_ROUNDS`), `LOOP_AT`, `REPEAT_RECENT_TURNS` (an answered question in the same words is a repeat only within this many interviewer turns) | 2, 3, 2, 3 turns | `said.py` |
 | `LINE_READING_S`, `LINE_OWED_MAX_S` | 15 s, 30 s | `conductor.py` |
 | `PROCESS_AGAIN_WINDOW_S` | 300 s | `conductor.py` |
 | `WAIT_ORDER` threshold `WORKING_S`, `EVIDENCE_MIN_WORDS` (words that are evidence with no question open; a reply to an open question has no floor), `GIVE_UP_WORDS` | 6 s, 6 words, 8 words | `conductor.py` |

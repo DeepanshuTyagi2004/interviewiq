@@ -1,5 +1,9 @@
 """What the interviewer has already said in this interview. A sentence that says the same thing again is held back
-(talker.py's `repeat` rule); the same thing put differently is fine. Kept for the whole round, not a window of it."""
+(talker.py's `repeat` rule); the same thing put differently is fine. Kept for the whole round, not a window of it.
+
+A question also carries whether the candidate has answered it (the talker marks it, `mark_answered`). Once answered, its words may be used again later
+in the round (the same follow-up on the next problem or story is a real question, not a repeat), and it no longer counts toward a loop: only questions
+that went unanswered do (audit section 3, 2026-12-12)."""
 from __future__ import annotations
 
 import re
@@ -28,7 +32,12 @@ _STOP = frozenset("""about above after again also another because before being b
 GO_AHEAD_LINE = LINES["go_ahead"][0]
 GO_AHEAD_GAP = 3         # turns between two "Sure, go ahead." fallbacks: in between, silence
 LOOP_SHARED = 2          # content words two questions share for the later one to be the earlier one asked again
-LOOP_AT = 2              # earlier questions a new one must repeat (so it would be the third ask) before it is held back
+LOOP_AT = 2              # earlier UNANSWERED questions a new one must repeat (so it would be the third ask) before it is held back
+# Rounds that are one long conversation about one system or one story: two different questions there share their nouns ("the cache service"), so
+# the later one is the earlier one again only when three content words are shared (audit section 3, 2026-12-12).
+LOOP_SHARED_OPEN = 3
+OPEN_ROUNDS = frozenset({"system-design", "lld", "behavioural", "hiring-manager"})
+REPEAT_RECENT_TURNS = 3  # an answered question said again in the same words within this many interviewer turns is still a repeat (it was just answered)
 
 
 def _asked_something(text: str) -> bool:
@@ -54,6 +63,8 @@ class Said:
     turn_id: str
     text: str
     words: list[str]
+    question: bool = False
+    answered: bool = False      # a question the candidate has answered since (an acknowledgement, a "don't know" or a question back is no answer)
 
 
 class SaidTracker:
@@ -63,12 +74,33 @@ class SaidTracker:
         self._neutral_q = 0
         self._go_ahead_at: int | None = None     # how many turns had been said when "Sure, go ahead." was last used
         self.lines: LinePicker | None = None     # the round's picker (the run sets it): the wordings of the fallback lines are drawn from it
+        self.loop_shared = LOOP_SHARED           # content words two questions share to be one question (`for_round`)
+
+    def for_round(self, round_type: str) -> None:
+        """The loop rule of this round type: design, LLD, behavioural and hiring-manager rounds stay on one subject, so more must be shared."""
+        self.loop_shared = LOOP_SHARED_OPEN if round_type in OPEN_ROUNDS else LOOP_SHARED
+
+    def _recent_turns(self) -> set[str]:
+        turns: list[str] = []
+        for s in reversed(self._said):
+            if s.turn_id not in turns:
+                turns.append(s.turn_id)
+                if len(turns) == REPEAT_RECENT_TURNS:
+                    break
+        return set(turns)
+
+    def _still_a_repeat(self, earlier: Said, recent: set[str]) -> bool:
+        """Whether a question said again in an earlier question's words repeats it: while that one went unanswered, or was said moments ago."""
+        return not (earlier.question and earlier.answered) or earlier.turn_id in recent
 
     def repeat_of(self, text: str) -> str | None:
-        """The earlier sentence this one says again, or None."""
+        """The earlier sentence this one says again, or None. A question whose earlier use was answered is a repeat only when that was moments ago
+        (`REPEAT_RECENT_TURNS`): "And what does that cost in time?" is a real follow-up on the second problem too."""
         words = words_of(text)
         if len(words) < MIN_WORDS or REPEATABLE.search(text):
             return None
+        asks = text.rstrip().endswith("?")
+        recent = self._recent_turns() if asks else set()
         matcher = SequenceMatcher(None, autojunk=False)
         matcher.set_seq2(words)                      # the new sentence is the cached side: each earlier one is compared against it
         for example, example_words in _example_words():
@@ -76,6 +108,8 @@ class SaidTracker:
             if matcher.ratio() >= EXAMPLE_SIMILAR:
                 return example             # the prompt's own example, never to be said back
         for earlier in self._said:
+            if asks and not self._still_a_repeat(earlier, recent):
+                continue
             if earlier.words == words:
                 return earlier.text
             matcher.set_seq1(earlier.words)
@@ -92,17 +126,34 @@ class SaidTracker:
         return " ".join(s.text for s in self._said)
 
     def question_loop(self, text: str, last: int = 6) -> list[str]:
-        """The earlier questions (of the last few) this question asks again in other words: a third ask of the same thing is a loop."""
+        """The earlier questions (of the last few) that went unanswered and that this question asks again in other words: a third ask of the same
+        thing is a loop. A question they answered is not counted: going deeper on a thread after good answers is not a loop."""
         if not text.rstrip().endswith("?") or len(words_of(text)) < 5:
             return []
         mine = _topic_words(text)
-        asked = [s.text for s in self._said if s.text.rstrip().endswith("?")][-last:]
-        return [q for q in asked if len(mine & _topic_words(q)) >= LOOP_SHARED]
+        asked = [s for s in self._said if s.question][-last:]
+        return [s.text for s in asked if not s.answered and len(mine & _topic_words(s.text)) >= self.loop_shared]
 
-    def add(self, text: str, turn_id: str) -> None:
+    def open_question(self, skip_turn: str = "") -> str:
+        """The last question said (in a turn other than `skip_turn`) that nobody has answered yet, or ""."""
+        return next((s.text for s in reversed(self._said) if s.question and s.turn_id != skip_turn and not s.answered), "")
+
+    def mark_answered(self, skip_turn: str = "") -> None:
+        """The candidate answered what was last asked: the questions of that turn are answered, and so is any earlier unanswered one that asked the
+        same thing (it was that question put before). Questions of `skip_turn` (the turn being spoken now) are never marked."""
+        last = next((s.turn_id for s in reversed(self._said) if s.question and s.turn_id != skip_turn), None)
+        if last is None:
+            return
+        topics = [_topic_words(s.text) for s in self._said if s.question and s.turn_id == last]
+        for s in self._said:
+            if s.question and not s.answered and s.turn_id != skip_turn and (
+                    s.turn_id == last or any(len(t & _topic_words(s.text)) >= LOOP_SHARED for t in topics)):
+                s.answered = True
+
+    def add(self, text: str, turn_id: str, answered: bool = False) -> None:
         words = words_of(text)
         if len(words) >= MIN_WORDS and not REPEATABLE.search(text):
-            self._said.append(Said(turn_id, text, words))
+            self._said.append(Said(turn_id, text, words, question=text.rstrip().endswith("?"), answered=answered))
 
     def forget(self, turn_id: str) -> None:
         """An interrupted turn: the candidate may not have heard it to the end, so it may be said again."""
@@ -116,14 +167,26 @@ class SaidTracker:
             self.add(sentence, turn_id)
 
     def seed(self, texts: Iterable[str]) -> None:
-        """A resumed interview: what the stored conversation already said."""
+        """A resumed interview: what the stored conversation already said. Its questions count as answered (the conversation went on after them; the
+        conductor's own checkpointed record still holds a question asked as often as it may be), except the very last one, which may still be open."""
         for text in texts:
             for sentence in _SENTENCE_END.split(text):
-                self.add(sentence, "restored")
+                self.add(sentence, "restored", answered=True)
+        if self._said and self._said[-1].question:
+            self._said[-1].answered = False
 
-    def neutral(self, candidate_text: str = "") -> str | None:
+    def _open_once(self, question: str) -> bool:
+        """The question was asked exactly once so far and nobody answered it: asking it a second time is allowed (never a third)."""
+        same = [s for s in self._said if s.question and s.text == question]
+        return len(same) == 1 and not same[0].answered
+
+    def neutral(self, candidate_text: str = "", open_asks: Iterable[str] = ()) -> str | None:
         """What fills an empty turn. When they have just said what they will do next ("let me trace it"), "Sure, go ahead." once every few
-        turns and silence in between (a request for more would be a non sequitur); otherwise the rotating question."""
+        turns and silence in between (a request for more would be a non sequitur); otherwise the rotating question.
+
+        `open_asks`: the earlier questions this turn tried to ask again and was held back for (the `repeat` rule's matches). One that is still
+        open (asked once, never answered) is the real follow-up here, and it is said in place of a neutral line: "Could you say a bit more about
+        that?" after a question they never answered loses the thread (audit section 3, 2026-12-12). Never when they asked something themselves."""
         if announces_next_step(candidate_text):
             turns = len({s.turn_id for s in self._said})
             if self._go_ahead_at is not None and turns - self._go_ahead_at < GO_AHEAD_GAP:
@@ -138,6 +201,9 @@ class SaidTracker:
             line = QUESTION_LINES[self._neutral_q % len(QUESTION_LINES)]
             self._neutral_q += 1
             return line
+        for question in reversed(list(open_asks)):
+            if self._open_once(question):
+                return question
         if self.lines is not None:
             return self.lines.pick("neutral")
         line = NEUTRAL_LINES[self._neutral % len(NEUTRAL_LINES)]
