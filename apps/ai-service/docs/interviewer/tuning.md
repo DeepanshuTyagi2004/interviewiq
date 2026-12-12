@@ -75,7 +75,13 @@ Cost of the director, for comparison after a change: in round 03bc5a6f (audit re
 
 | Setting | Default | What it does | When to change | Risk |
 | --- | --- | --- | --- | --- |
-| `ADDRESSED_CHECK` | `on` | Whether the candidate was talking to the interviewer: `off` (no check), `shadow` (record only), `on` (act: silence for thinking aloud, one check-in when unclear). | To debug a check-in or silence problem (`shadow`). | `off` answers every mutter. |
+| `ADDRESSED_CHECK` | `on` | Whether the candidate was talking to the interviewer: `off` (no check), `shadow` (record only), `on` (act: silence for thinking aloud, a check-in when unclear). | To debug a check-in or silence problem (`shadow`). | `off` answers every mutter. |
+| `ADDRESSED_ANSWER_WINDOW_SECONDS` | `20` | How long after the interviewer's question (or after the candidate's first answer to it) any speech counts as its answer by rule. Later speech is an answer only as the first thing said (next row) or when it shares the question's content words; otherwise the model decides. | Answers to a question are being checked in on or silenced (raise); narration after a question is answered as if it were for the interviewer (lower). | High: old questions turn self-talk into interruptions again (the pre-2026-12-12 rule had no limit). |
+| `ADDRESSED_ANSWER_FIRST_TURN_SECONDS` | `60` | The first thing said after an unanswered question (fillers aside) still counts as its answer up to this long after it, unless their code is changing by then. | Candidates who think for a long time before answering get a check-in instead of a reply (raise). | High: a mutter a minute after a question is answered. |
+| `ADDRESSED_TIMEOUT_SECONDS` | `1.2` | Budget of the one model check per turn (it starts on the final transcript, so most of it runs inside the endpointing wait). On a timeout: silence while their code is changing, a normal reply otherwise. | The trace shows many `source: fallback` results (raise); replies feel late after unclear words (lower). | Low: more fallbacks, so more replies to self-talk away from the editor. High: slower replies to unclear words. |
+| `ADDRESSED_CHECKIN_EVERY_SECONDS` | `180` | A check-in ("is that one for me?") may be asked again on the same problem after this long. `0`: once per problem (the pre-2026-12-12 rule). Never after they answered "just thinking". | Check-ins feel repeated (raise or `0`); unclear words late in a long problem get replies they did not want (lower). | Low: nagging. |
+| `ADDRESSED_SILENCED_ASK_QUIET_SECONDS` | `6` | A question-shaped turn that was met with silence is answered once after this much quiet (no speech, no typing), within `SILENCED_ASK_MAX_S` (45 s). `0`: only when they say it again. | Muttered questions get answered when the candidate did not want it (raise or `0`). | Low: self-talk questions are answered almost at once. |
+| `ADDRESSED_EARLY_DEBOUNCE_SECONDS` | `0.3` | The early model check is sent only when no further final transcript segment arrives within this long (the end of the turn sends it at once). `0`: sent on every segment, the earlier one cancelled after it was paid for. | Speech-to-text delivers segments further apart than this and the trace shows several addressed calls per turn (raise). | High: the check starts later, so less of it fits inside the endpointing wait. |
 
 ## Worker host
 
@@ -105,7 +111,7 @@ Changing these is a code change with tests. Those marked *product* are owner dec
 | `BACKOFF_AFTER`, `BACKOFF_BASE_S`, `BACKOFF_CAP_S` | 2, 30 s, 240 s | `director.py` |
 | `TRANSCRIPT_CAP`, `TRANSCRIPT_CHUNK` | 120, 40 turns | `prompts.py` |
 | `STALE_BRIEF_TURNS` | 2 | `run.py` |
-| `ADDRESSED_EARLY_TIMEOUT_S` | 1.2 s | `run.py` |
+| `ASK_ARMED_S`, `NUDGE_AFTER_S`, `SILENCED_ASK_MAX_S` | 15 s, 10 s, 45 s | `addressed.py` |
 | `VOICE_TROUBLE_DEBOUNCE_S`, `STT_DEAD_AFTER_S`, `PLAYOUT_WAIT_S`, `APPEND_RETRY_S` | 10 s, 45 s, 8 s, 0.5 s | `run.py` |
 | `SMALL_CHECK_FAILURES`, `SMALL_CHECK_BACKOFF_S` | 2, 45 s | `run.py` |
 | `OWED_SILENT_RETRIES` | 2 | `run.py` |
