@@ -206,6 +206,9 @@ class Settings(BaseSettings):
     interviewer_warm_up: bool = Field(True, alias="INTERVIEWER_WARM_UP")
     # Is the candidate talking to the interviewer? off = today's behaviour; shadow = classify and record only; on = act on it (decided 2026-10-19).
     addressed_check: Literal["off", "shadow", "on"] = Field("on", alias="ADDRESSED_CHECK")
+    # How the talker's request is laid out (audit C5, 2026-12-12). "split": a problem's notes are one pinned message, identical on every turn on that problem, and
+    # the candidate's code is sent only while it changes, so a provider's prompt cache covers them. "legacy": both ride in the per-turn state, as before.
+    talker_prompt_layout: Literal["legacy", "split"] = Field("split", alias="TALKER_PROMPT_LAYOUT")
     interviewer_stt_keyterms: bool = Field(True, alias="INTERVIEWER_STT_KEYTERMS")      # nova-3 keyterm prompting from the resume, company and names
     # Speech-to-text provider (decided 2026-10-18): "sarvam" (saaras:v3-realtime over the realtime WebSocket) or "deepgram" (nova-3). Sarvam's realtime
     # model takes the keyterms as a plain-text `prompt` hint; its latency profile is fast, balanced or simulated; the silence that ends a turn on its

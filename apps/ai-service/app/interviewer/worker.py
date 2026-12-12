@@ -315,6 +315,7 @@ async def entrypoint(ctx: JobContext) -> None:
                                    workspace=bridge, api=api, store=store, first_token_timeout_s=hedge_s,
                                    fallback_chat=talker_fallback, pacing=pacing,
                                    addressed_mode=settings.addressed_check,
+                                   talker_layout=settings.talker_prompt_layout,
                                    endpointing_conversation_s=settings.interviewer_endpointing_min_delay_seconds,
                                    endpointing_problem_s=settings.interviewer_endpointing_problem_delay_seconds,
                                    director_gap=default_gap))

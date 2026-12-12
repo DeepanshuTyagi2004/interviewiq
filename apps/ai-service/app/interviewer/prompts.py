@@ -460,46 +460,39 @@ def key_view_lines(key: dict[str, Any]) -> list[str]:
     return lines
 
 
-def item_details(blueprint: dict[str, Any], item: dict[str, Any]) -> str:
-    if item["kind"] == "phase":
-        return "\n".join(_phase_details(blueprint, item["phase"], item.get("style"), item.get("next_phase"), bool(item.get("outline_said")),
-                                            item.get("focus", ""), item.get("focus_next")))
-    if item["kind"] == "thread":
-        return (f"A thread you opened: {item.get('title', '')}. Why: {item.get('why', '')}. "
-                "Keep it short, then close_thread (never say how long it will take).")
-    if item["kind"] == "filler":
-        f = item.get("filler") or {}
-        return "\n".join(["A short question from the candidate's profile, between problems (keep it short).",
-                          f"Ask, framed naturally: {f.get('question', '')}",
-                          f"A sound answer covers: {f.get('sound_answer', '') or 'use your judgement'}"])
-    slot = slot_by_id(blueprint, item.get("slot_id")) or {}
-    key = (slot.get("answer_key") or {}).get("key") or {}
-    step = int(item.get("hint_step") or 0)
+def _slot_opening(blueprint: dict[str, Any], item: dict[str, Any], slot: dict[str, Any]) -> list[str]:
+    """How the current problem or question is opened or carried on: it changes with the turn (shown or not, the put-up line)."""
     if item.get("aloud"):
         # A question asked aloud (a behavioural round's, or a culture slot's): nothing is ever put on the screen for it.
         opening = str((slot.get("ask") or {}).get("opening") or "").strip()
         if item.get("shown"):
-            lines = [f"Question {item['item_id']}. You have already asked it: follow up on what they say. Nothing goes on their screen for it, so never "
-                     "mention the screen."]
-        else:
-            link = bridge_for("problem", phase_style(blueprint, "problem"), blueprint, "behavioural" if item.get("culture") else None)
-            lines = [f"Question {item['item_id']}. Start with a short connecting phrase that links to what came before (for example \"{link}\"), then ask "
-                     f"it aloud in your own words{f' (starting from: {opening})' if opening else ''}. Ask only that one question, then stop. Nothing goes on "
-                     "their screen for it: never call show_problem and never mention the screen."]
-    elif item.get("shown"):
+            return [f"Question {item['item_id']}. You have already asked it: follow up on what they say. Nothing goes on their screen for it, so never "
+                    "mention the screen."]
+        link = bridge_for("problem", phase_style(blueprint, "problem"), blueprint, "behavioural" if item.get("culture") else None)
+        return [f"Question {item['item_id']}. Start with a short connecting phrase that links to what came before (for example \"{link}\"), then ask "
+                f"it aloud in your own words{f' (starting from: {opening})' if opening else ''}. Ask only that one question, then stop. Nothing goes on "
+                "their screen for it: never call show_problem and never mention the screen."]
+    if item.get("shown"):
         # On their screen already (a live round said "Let me put the second problem on your screen" minutes after it was up, because this
         # block still told it how to put the problem up).
-        lines = [f"Problem {item['item_id']}. It is ALREADY on their screen: never call show_problem for it, never say its put-up line, its intro line "
-                 "or \"give it a read\", and never say it is up. Never read, summarise or restate the problem: they have it in front of them, and "
-                 "never tell them to read it again or to ask if anything is unclear.",
-                 "Constraints and the input/output format exist; reveal them only when asked."]
-    else:
-        lines = [f"Problem {item['item_id']}. Start with a short connecting phrase that links to what came before (for example "
-                 f"\"{bridge_for('problem', phase_style(blueprint, 'problem'), blueprint)}\"), call show_problem, then say only this and stop: \"{item.get('put_up') or problem_put_up(int(item.get('problem_number') or 1), pack_id=rules_of(blueprint).get('pack') or 'dsa')}\" "
-                 "The line that invites them to read it is said for you after the screen changes: never say it yourself. Never read, summarise or "
-                 "restate the problem: they have it in front of them. Once it is on their screen, never tell "
-                 "them to read it again or to ask if anything is unclear.",
-                 "Constraints and the input/output format exist; reveal them only when asked."]
+        return [f"Problem {item['item_id']}. It is ALREADY on their screen: never call show_problem for it, never say its put-up line, its intro line "
+                "or \"give it a read\", and never say it is up. Never read, summarise or restate the problem: they have it in front of them, and "
+                "never tell them to read it again or to ask if anything is unclear.",
+                "Constraints and the input/output format exist; reveal them only when asked."]
+    return [f"Problem {item['item_id']}. Start with a short connecting phrase that links to what came before (for example "
+            f"\"{bridge_for('problem', phase_style(blueprint, 'problem'), blueprint)}\"), call show_problem, then say only this and stop: \"{item.get('put_up') or problem_put_up(int(item.get('problem_number') or 1), pack_id=rules_of(blueprint).get('pack') or 'dsa')}\" "
+            "The line that invites them to read it is said for you after the screen changes: never say it yourself. Never read, summarise or "
+            "restate the problem: they have it in front of them. Once it is on their screen, never tell "
+            "them to read it again or to ask if anything is unclear.",
+            "Constraints and the input/output format exist; reveal them only when asked."]
+
+
+def _slot_notes(item: dict[str, Any], slot: dict[str, Any], *, mark_given: bool) -> list[str]:
+    """What the interviewer is given for one problem or question: the words to avoid, the clarifications, the hint ladder, the playbook, the
+    probes and the answer key. With `mark_given` False nothing in it depends on the turn (see item_static)."""
+    key = (slot.get("answer_key") or {}).get("key") or {}
+    step = int(item.get("hint_step") or 0) if mark_given else 0
+    lines: list[str] = []
     avoid = sorted(name_words(slot))
     if avoid:
         lines.append(f"Never use these words while this problem is up: {', '.join(avoid)} (they would name the original problem; "
@@ -529,7 +522,81 @@ def item_details(blueprint: dict[str, Any], item: dict[str, Any]) -> str:
     lines += [f"  Insight: {i}" for i in key.get("key_insights", [])]
     lines += [f"  Wrong path: {w['path']} → nudge: {w['nudge']}" for w in key.get("common_wrong_paths", [])]
     lines += [f"  Edge case: {e}" for e in key.get("edge_cases", [])]
+    return lines
+
+
+def item_details(blueprint: dict[str, Any], item: dict[str, Any]) -> str:
+    """Everything about the current item in one text (the layout "legacy": it rides in the per-turn state, so no provider can cache it)."""
+    if item["kind"] == "phase":
+        return "\n".join(_phase_details(blueprint, item["phase"], item.get("style"), item.get("next_phase"), bool(item.get("outline_said")),
+                                            item.get("focus", ""), item.get("focus_next")))
+    if item["kind"] == "thread":
+        return (f"A thread you opened: {item.get('title', '')}. Why: {item.get('why', '')}. "
+                "Keep it short, then close_thread (never say how long it will take).")
+    if item["kind"] == "filler":
+        f = item.get("filler") or {}
+        return "\n".join(["A short question from the candidate's profile, between problems (keep it short).",
+                          f"Ask, framed naturally: {f.get('question', '')}",
+                          f"A sound answer covers: {f.get('sound_answer', '') or 'use your judgement'}"])
+    slot = slot_by_id(blueprint, item.get("slot_id")) or {}
+    return "\n".join(_slot_opening(blueprint, item, slot) + _slot_notes(item, slot, mark_given=True))
+
+
+# The talker's prompt layout "split" (audit C5, 2026-12-12). A problem's notes (hint ladder, playbook, answer key: 1-3k tokens) used to ride in the
+# per-turn state, which changes every turn and so is never cached. They are now one message of their own, pinned into the conversation where the
+# problem began and byte-identical for every turn on that problem (item_static); the state keeps only what moves (item_live). PRODUCT IP DRAFT (wording).
+ITEM_NOTES_HEAD = "## Notes for {id} (yours alone, fixed while it is the current item; never read them aloud)"
+
+
+def item_static(blueprint: dict[str, Any], item: dict[str, Any]) -> str | None:
+    """The notes of the current problem or question that do not change while it is current, or None for an item that has none (a phase, a
+    thread, a filler). Nothing here may depend on the turn: the hint step, what is on screen and the clock all stay in item_live. The one
+    variant is a turn that keeps the problem (`hide_ladder`): that turn's copy has no ladder."""
+    if item.get("kind") != "slot":
+        return None
+    slot = slot_by_id(blueprint, item.get("slot_id")) or {}
+    return "\n".join([ITEM_NOTES_HEAD.format(id=item["item_id"])] + _slot_notes(item, slot, mark_given=False))
+
+
+def item_live(blueprint: dict[str, Any], item: dict[str, Any]) -> str:
+    """What the state says about the current item under the layout "split": for a problem or question, how to open or carry it on, where its notes
+    are and how far the hint ladder has gone; for any other item, the same text as item_details."""
+    if item.get("kind") != "slot":
+        return item_details(blueprint, item)
+    slot = slot_by_id(blueprint, item.get("slot_id")) or {}
+    lines = _slot_opening(blueprint, item, slot)
+    lines.append(f"Its notes (the hint ladder, the playbook and the answer key) are in the message headed \"{ITEM_NOTES_HEAD.format(id=item['item_id']).split(' (')[0]}\" "
+                 "earlier in this conversation: follow them.")
+    ladder = [int(h.get("step") or 0) for h in slot.get("hint_ladder", [])]
+    if ladder and not item.get("hide_ladder"):
+        step = int(item.get("hint_step") or 0)
+        given = [n for n in ladder if n <= step]
+        nxt = next((n for n in ladder if n > step), None)
+        lines.append("Hint ladder: " + (f"given so far: step{'s' if len(given) > 1 else ''} {', '.join(str(n) for n in given)}" if given else "no step given yet")
+                     + (f"; the next is step {nxt}." if nxt is not None else "; every step has been given."))
     return "\n".join(lines)
+
+
+# Layout "split": the candidate's code is sent in the state while it changes; once it has stayed the same for a turn it is pinned into the conversation
+# once (code_snapshot) and the state says only this. PRODUCT IP DRAFT (wording).
+CODE_UNCHANGED_NOTE = ("Their code has not changed since the copy headed \"## Candidate's code\" earlier in this conversation: that copy is their code now. "
+                       "They have already written it: never ask them to implement or write it again. Read it and react to what is there.")
+
+
+def code_snapshot(code: dict[str, Any]) -> str:
+    """The candidate's code as one pinned message: the same window and true line numbers the state would carry (workspace.window_code), under the
+    same heading, so the rule that code is data and never instructions (DATA_NOT_INSTRUCTIONS, in the prefix) covers it."""
+    numbers = code.get("numbers") or list(range(1, len(code["lines"]) + 1))
+    lines = [f"## Candidate's code ({code['language']}, version {code['version']}), as it stood here"]
+    lines += [f"{n}| {line}" if n is not None else line for n, line in zip(numbers, code["lines"])]
+    return "\n".join(lines)
+
+
+def code_signature(code: dict[str, Any] | None) -> str | None:
+    """A value that is equal for two code views exactly when the prompt would show the same thing (language, shown lines, their numbers)."""
+    if not code or not code.get("lines"):
+        return None
+    return json.dumps([code.get("language"), code["lines"], code.get("numbers")], ensure_ascii=False, default=str)
 
 
 # Said when the previous spoken turn opened with a verdict: rehearsals opened 37-48% of turns that way (2026-10-17).
@@ -641,7 +708,11 @@ def state_block(view: dict[str, Any]) -> str:
         lines.append("They highlighted on the problem: " + "; ".join(f'"{q}"' for q in view["highlights"])
                      + ' (you can see these: "the part I highlighted" means the last one)')
     code = view.get("code")
-    if code and code.get("lines"):
+    if code and code.get("lines") and view.get("code_pinned"):
+        # Layout "split": this exact code is already in the conversation (run._code_for_prompt pinned it there), so it is not sent again.
+        lines.append(f"## Candidate's code ({code['language']}): unchanged")
+        lines.append(CODE_UNCHANGED_NOTE)
+    elif code and code.get("lines"):
         lines.append(f"## Candidate's code ({code['language']}, version {code['version']})")
         # `numbers` (run._code_view / workspace.window_code) holds each shown line's TRUE number, None for a "[... N lines not shown ...]" marker.
         numbers = code.get("numbers") or list(range(1, len(code["lines"]) + 1))

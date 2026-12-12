@@ -76,6 +76,7 @@ Cost of the director, for comparison after a change: in round 03bc5a6f (audit re
 | Setting | Default | What it does | When to change | Risk |
 | --- | --- | --- | --- | --- |
 | `ADDRESSED_CHECK` | `on` | Whether the candidate was talking to the interviewer: `off` (no check), `shadow` (record only), `on` (act: silence for thinking aloud, one check-in when unclear). | To debug a check-in or silence problem (`shadow`). | `off` answers every mutter. |
+| `TALKER_PROMPT_LAYOUT` | `split` | How the talker's request carries a problem's notes and the candidate's code: `split` pins the notes once and sends code only while it changes (invariant 46); `legacy` puts both in the per-turn state, as before 2026-12-12. | A live round behaves worse on a problem (hints, playbook or code misread): set `legacy` and compare. | `legacy` re-sends the notes and the code uncached every turn. `split` is unverified live: the cache rate and whether the model follows notes placed earlier in the conversation as well as notes in the state. |
 
 ## Worker host
 

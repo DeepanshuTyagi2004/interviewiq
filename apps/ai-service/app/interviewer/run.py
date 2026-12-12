@@ -35,7 +35,8 @@ from app.interviewer.lines import LINES, habits_of, put_up_ordinals, seed_of
 from app.interviewer.llm import LLMBillingError, LLMUnavailable, ToolCall
 from app.interviewer.plan import (MIN_TURNS, bridge_for, layout_for, outline_requirement, part_nouns, problem_intro, problem_put_up, promise_words, promised,
                                   outline_turn_eligible, promises_of, realism_outline, round_seconds, slot_by_id, wire_ids, with_outline_text)
-from app.interviewer.prompts import (CONDUCT_CHECK_PROMPT, director_messages, director_prefix_messages, item_details, opening_hint, state_block, talker_messages, talker_prefix,
+from app.interviewer.pins import PromptPins
+from app.interviewer.prompts import (CONDUCT_CHECK_PROMPT, code_signature, code_snapshot, director_messages, director_prefix_messages, item_details, item_live, item_static, opening_hint, state_block, talker_messages, talker_prefix,
                                      transcript_start)
 from app.interviewer.predicates import aimed_at_them, board_typed_text, content_words, directed_abuse, echo_stems, maybe_conduct
 from app.interviewer.talker import PROBLEM_GUESS_ANSWER, REFUSAL_MIN_WORDS, SCREEN_CLAIM, opens_with_verdict, Pacing, TalkerFailed, TalkerTurn, TurnResult, turn_opener
@@ -275,6 +276,9 @@ class RunDeps:
     pacing: Pacing | None = None
     conduct_chat: Any = None             # the conduct check's chat; the talker's when none is given
     addressed_mode: str = "off"          # "off" | "shadow" | "on" (setting ADDRESSED_CHECK); off keeps today's behaviour with no model call
+    # How the talker's request is laid out (setting TALKER_PROMPT_LAYOUT, audit C5): "legacy" sends a problem's notes and the candidate's code in the per-turn
+    # state every turn (never cached); "split" pins the notes once per problem and the code once it stops changing (pins.py). The worker passes the setting.
+    talker_layout: str = "legacy"
     # The short wait after the candidate's last word before their turn is committed, by phase (03bc5a6f: ten replies started on a mid-thought pause while
     # they thought aloud on the problem and were cut by their next word). The conversation parts keep the short wait; while a problem is current
     # the longer one applies. 0 for the problem wait turns the switch off (the session's own wait stays).
@@ -320,6 +324,9 @@ class InterviewRun:
         self._utterance: Utterance | None = None    # the candidate's last turn, waiting for its reply
         self.speaker: Any = None
         self.history: list[dict[str, Any]] = []
+        self.pins = PromptPins()                                 # layout "split": a problem's notes and the stable code, pinned into the talker's conversation
+        self._code_sent: tuple[str | None, int] = (None, -1)     # (signature of the code last sent in the state, the turn it was sent in)
+        self._code_pin_sig: str | None = None                    # the signature of the code copy pinned into the conversation, if one is
         self.transcript: list[dict[str, Any]] = []
         self.seq = 0
         self.summary = ""
@@ -1185,6 +1192,7 @@ class InterviewRun:
             return
         self._cut_before_audio = False
         self.history.append({"role": "assistant", "content": text.strip() + (" (interrupted)" if interrupted else "")})
+        self._pins().trimmed(len(self.history) - MAX_HISTORY * 2)
         self.history = self.history[-MAX_HISTORY * 2:]
         if self.d.addressed_mode != "off" and is_invite(text):
             # The interviewer invited questions on this item ("let me know if..."): from here only a specific ask is answered there (direct-only, 2026-10-20).
@@ -1880,8 +1888,7 @@ class InterviewRun:
                                                       self.ask_for_turn, view["highlights"]) if candidate_text is not None else ""
         # The FULL lines (anchors use true line numbers); the prompt carries only the window in view["code"] (see _code_view).
         self.code_seen = list(self.d.workspace.code_lines()) if view["code"] else None
-        state = state_block(view) + "\n\n## Current item\n" + item_details(self.d.blueprint, view["item"])
-        messages = talker_messages(self.prefix, state, self._talker_history(), proactive=candidate_text is None)
+        messages = self._talker_request(view, turn, proactive=candidate_text is None)
         self._tools_hash_turn = self._tools_hash()
         started = self.d.clock()
         self.awaiting_audio = turn
@@ -2202,10 +2209,9 @@ class InterviewRun:
                 # The turn moved the plan on with a bare line ("Perfect."): the new part is opened in this same reply. A live round
                 # said "Perfect.", fell silent, and 3 s later started on the introduction as a turn of its own.
                 view2 = self._view(opening, [], None)
-                state2 = state_block(view2) + "\n\n## Current item\n" + item_details(self.d.blueprint, view2["item"])
-                history2 = [*self._talker_history(), {"role": "assistant", "content": said_so_far}]
+                messages2 = self._talker_request(view2, turn, proactive=True, tail=[{"role": "assistant", "content": said_so_far}])
                 in_play = self.conductor.problem_allowed()
-                async for sentence in self.talker.run(talker_messages(self.prefix, state2, history2, proactive=True), turn_id=str(turn),
+                async for sentence in self.talker.run(messages2, turn_id=str(turn),
                                                       current_slot=moved_to.slot_id, candidate_said=self.candidate_said.get(moved_to.item_id, ""),
                                                       tools=tools_for(in_play, bool(self.d.workspace.board_summary), self.conductor.workspace_for(moved_to)),
                                                       block_screen_claims=not in_play, neutral_on_blocked=False,
@@ -2957,7 +2963,63 @@ class InterviewRun:
         """The history the talker sees: everything kept, trimmed by whole blocks (HISTORY_DROP oldest at once, once past HISTORY_TRIM_AT)."""
         while len(self.history) > HISTORY_TRIM_AT:
             self.history = self.history[HISTORY_DROP:]
+            self._pins().trimmed(HISTORY_DROP)
         return self.history
+
+    def _pins(self) -> PromptPins:
+        if getattr(self, "pins", None) is None:      # a run built without __init__ (tests) or restored: it starts with no pins
+            self.pins = PromptPins()
+        return self.pins
+
+    def _talker_request(self, view: dict[str, Any], turn: int, *, proactive: bool, tail: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+        """The talker's messages for this turn. Layout "legacy": [prefix, *history, state + the item's whole notes, note]. Layout "split" (audit C5):
+        [prefix, *history with pins, state, note], where a problem's notes are pinned once at the point it became current and are byte-identical on
+        every later turn on it, and the candidate's code is in the state only while it changes (see _code_for_prompt). The pins of another item
+        are dropped when the item changes, so only the current item's notes are ever in the conversation."""
+        history = self._talker_history()
+        tail = tail or []
+        item = view["item"]
+        if getattr(self.d, "talker_layout", "legacy") != "split":
+            state = state_block(view) + "\n\n## Current item\n" + item_details(self.d.blueprint, item)
+            return talker_messages(self.prefix, state, [*history, *tail], proactive=proactive)
+        pins = self._pins()
+        notes = item_static(self.d.blueprint, {**item, "hide_ladder": False})
+        key = f"item:{item.get('internal_id') or item['item_id']}"
+        pins.drop(lambda p: not p.key.startswith("item:") or (p.key == key and notes is not None and p.content == notes))
+        swap: dict[str, str] = {}
+        if notes is not None:
+            if pins.get(key) is None:
+                pins.add(key, notes, len(history))
+            if item.get("hide_ladder"):          # a turn that keeps the problem reads the notes without the ladder (live round 781a1f0a); this turn only
+                swap[key] = item_static(self.d.blueprint, item) or notes
+        view = self._code_for_prompt(view, turn, len(history))
+        state = state_block(view) + "\n\n## Current item\n" + item_live(self.d.blueprint, item)
+        return talker_messages(self.prefix, state, [*pins.merge(history, swap), *tail], proactive=proactive)
+
+    def _code_for_prompt(self, view: dict[str, Any], turn: int, history_len: int) -> dict[str, Any]:
+        """Layout "split": how the candidate's code reaches this turn's prompt. Code that differs from what was last sent goes in the state, whole (windowed
+        as always). Code that is the same as the last turn sent it is pinned into the conversation once, and from then on the state says only that it is
+        unchanged. A pinned copy that is no longer their code is removed at once, so the conversation never holds two versions."""
+        pins = self._pins()
+        sig = code_signature(view.get("code"))
+        pinned = pins.get("code")
+        if pinned is not None and getattr(self, "_code_pin_sig", None) != sig:
+            pins.drop(lambda p: p.key != "code")
+            pinned = None
+        if pinned is not None:
+            return {**view, "code_pinned": True}
+        self._code_pin_sig = None
+        if sig is None:
+            self._code_sent = (None, turn)
+            return view
+        sent_sig, sent_turn = getattr(self, "_code_sent", (None, -1))
+        if sig == sent_sig and sent_turn != turn:
+            pins.add("code", code_snapshot(view["code"]), history_len)
+            self._code_pin_sig = sig
+            return {**view, "code_pinned": True}
+        if sig != sent_sig:
+            self._code_sent = (sig, turn)
+        return view
 
     def _tools_hash(self) -> str | None:
         """A short hash of the tool names the talker's first request of this turn offers: the tool list is part of the request prefix, so a menu that
