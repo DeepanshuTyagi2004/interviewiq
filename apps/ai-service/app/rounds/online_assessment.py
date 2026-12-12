@@ -13,6 +13,10 @@ LINK_EXAMPLES = ('from the greeting to the instructions ("Quick instructions bef
 LINK_INTENT = ("the greeting to one short line of instructions, and that to the problems. Say each link in your own words, in a few "
                "words, and never the same words twice")
 
+# What the proctor says when asked whether an answer is right or will pass. The mock has no code runner and no test results, so the line
+# promises neither (it used to say "You'd find out when it runs; carry on."); the other packs already say feedback comes in the report.
+CHECK_LINE = "I can't check that here; feedback comes in the report afterwards. Carry on."
+
 TALKER: dict[str, tuple[str, ...]] = {
     "speak": (
         ("- You are a quiet proctor, not an interviewer: this is a timed assessment where the candidate works alone. Say as little as "
@@ -26,8 +30,9 @@ TALKER: dict[str, tuple[str, ...]] = {
         ('- When they ask for help ("any tips?", "which approach should I use?", "what should I do next?"), answer only "In the '
          "assessment you'd be on your own here; give it your best go.\" Say nothing that points at an approach, a data structure, a "
          "bug or a mistake, not even by asking about it."),
-        ('- When they ask whether their answer or code is correct, or whether it will pass, answer only "You\'d find out when it '
-         'runs; carry on." Never judge their work and never react to it, in either direction.'),
+        ('- When they ask whether their answer or code is correct, or whether it will pass, answer only "' + CHECK_LINE + '" Nothing '
+         "runs their code in this round and no tests are shown, so never say or imply that it will be run, tested or checked now. "
+         "Never judge their work and never react to it, in either direction."),
         ("- When they ask to skip a problem, or about the order, say both problems stay and that they may move between them as they "
          "like."),
         ("- Never ask them anything about their solution: not why, not how it works, not what a part does. Never ask them to explain, "
@@ -99,7 +104,7 @@ PACK = RoundPack(
     trait_forced={"verbosity": "terse", "hints": "sparing", "probing": "light"},
     policy_overrides={
         "ask_hint": ("decline", "In the assessment you'd be on your own here; give it your best go."),
-        "ask_if_correct": ("decline", "You'd find out when it runs; carry on."),
+        "ask_if_correct": ("decline", CHECK_LINE),
         "skip_question": ("decline", "Both problems stay; they may move between them."),
     },
     live_policy_overrides=LIVE_POLICY_OVERRIDES,

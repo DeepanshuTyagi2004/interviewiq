@@ -6,7 +6,10 @@ family) and the interview traceable for scoring.
 """
 from __future__ import annotations
 
+import logging
 from typing import Literal
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------- round families
 
@@ -19,9 +22,48 @@ FAMILY_OF_ROUND = {
     "hiring-manager": "behavioural",
 }
 
+# Names a round has gone by outside the six round types: the web's first practice presets (`apps/web/features/loops/presets.ts`, whose
+# ids were once stored as the type) and older spellings. Each is mapped on purpose to the round type that runs it; a name that is
+# neither a round type nor listed here is unknown.
+ROUND_TYPE_ALIASES = {
+    # the web's first practice presets, by id, with the round type each preset declares
+    "coding": "dsa", "sql-data": "dsa",
+    "architecture": "system-design", "frontend": "system-design", "backend-api": "system-design", "ml-ai": "system-design",
+    "devops": "system-design",
+    "object-design": "lld", "browser": "lld", "debugging": "lld", "machine-coding": "lld",
+    "project": "hiring-manager", "leadership": "hiring-manager",
+    # older spellings
+    "oa": "online-assessment", "online_assessment": "online-assessment",
+    "system_design": "system-design", "hld": "system-design",
+    "low-level-design": "lld", "low_level_design": "lld", "machine_coding": "lld",
+    "behavioral": "behavioural", "hiring_manager": "hiring-manager", "hr": "hiring-manager",
+}
 
-def family(round_type: str) -> str:
-    return FAMILY_OF_ROUND.get(round_type, "dsa")
+# What an unknown round is run as. It is a fallback, never a silent one: `family` logs every unknown name once.
+UNKNOWN_ROUND_FAMILY = "dsa"
+_WARNED_UNKNOWN: set[str] = set()
+
+
+def canonical_round_type(round_type: str | None) -> str | None:
+    """The round type a name stands for: itself when it is one of the six, its mapped type when it is a known older name, else None."""
+    name = (round_type or "").strip().lower()
+    if name in FAMILY_OF_ROUND:
+        return name
+    return ROUND_TYPE_ALIASES.get(name)
+
+
+def family(round_type: str | None) -> str:
+    """The family a round runs as. A known older name runs as its mapped round type; an unknown name falls back to the DSA family, and
+    that is logged (once per name) so it is never silent."""
+    known = canonical_round_type(round_type)
+    if known is not None:
+        return FAMILY_OF_ROUND[known]
+    name = str(round_type or "")
+    if name not in _WARNED_UNKNOWN:
+        _WARNED_UNKNOWN.add(name)
+        logger.warning("[rounds] unknown round type %r: running it as the %s family (add it to ROUND_TYPE_ALIASES to map it on purpose)",
+                       name, UNKNOWN_ROUND_FAMILY)
+    return UNKNOWN_ROUND_FAMILY
 
 
 # ---------------------------------------------------------------- conditions
@@ -117,7 +159,7 @@ DEFAULT_BRANCHES: dict[str, tuple[str, str, str]] = {
     "asks_for_answer": ("decline_politely", "I'd rather see how you'd think it through. Here's a hint instead.", "never reveal the answer key"),
     "off_topic": ("redirect", "Interesting! Let's come back to the question for now.", ""),
     "seen_before": ("switch_to_reserve", "Thanks for telling me. Let's try a different one.", ""),
-    "over_time": ("wrap_up_slot", "We're nearly out of time on this one. Summarise where you got to.", ""),
+    "over_time": ("wrap_up_slot", "Seems like we have to move on from this one. Summarise where you got to.", ""),
     "nervous": ("encourage", "No pressure, this is practice. Walk me through whatever you're thinking.", ""),
     "wrong_approach": ("probe_deeper", "Can you check that idea against a small example?", ""),
     "partially_correct": ("ask_follow_up", "That covers part of it. Which cases might break it?", ""),
@@ -134,6 +176,82 @@ DEFAULT_BRANCHES: dict[str, tuple[str, str, str]] = {
     "inconsistent": ("clarify", "Help me connect that with what you mentioned earlier.", ""),
     "strong_story": ("ask_follow_up", "Great example. What would you do differently next time?", ""),
 }
+
+# The same fallbacks in a round pack's own manner, where the generic line would break that pack's rules (praise or a verdict the
+# behavioural and design packs forbid, a hint where an assessment gives none, a coding ask in a design round). Keyed by the slot's round
+# type first, then by its family; a condition a pack does not list keeps the generic rule above. PRODUCT IP draft.
+_BEHAVIOURAL_DEFAULTS: dict[str, tuple[str, str, str]] = {
+    "stuck": ("give_hint", "Any real example works, from college, an internship or a team project. Even a small one.",
+              "next narrowing step: what kind of example fits; never suggest a story"),
+    "long_silence": ("reframe", "It can be something small, from college or a project.",
+                     "only when a nudge is ordered: the plainer, narrower version of the same question; silence while they think gets nothing"),
+    "asks_clarification": ("clarify", "Any real situation of your own counts, from work, college or a project.",
+                           "say only what kind of example fits; never supply facts about their past"),
+    "asks_hint": ("give_hint", "It can be from college, an internship or a team project. A small example counts.",
+                  "next narrowing step: what kind of example fits; never suggest a story"),
+    "asks_for_answer": ("decline_politely", "There's no right answer here. I'd like a real example from your own experience.",
+                        "never describe what a strong answer looks like"),
+    "off_topic": ("redirect", "Okay. Let's come back to the question.", ""),
+    "over_time": ("wrap_up_slot", "Okay. Let's leave that one there.", "let them finish the answer they are giving, then move on"),
+    "nervous": ("reframe", "Even a small example works.",
+                "a plainer, narrower version of the same question; never reassurance about how they are doing"),
+    "strong_story": ("ask_follow_up", "Okay. What would you do differently next time?", ""),
+}
+
+_DESIGN_DEFAULTS: dict[str, tuple[str, str, str]] = {
+    "asks_clarification": ("clarify", "Sure.", "answer from the clarifications; otherwise state a reasonable, consistent assumption"),
+    "off_topic": ("redirect", "Okay. Let's come back to the design for now.", ""),
+    "asks_for_answer": ("decline_politely", "I'd rather hear how you'd approach it. What would you weigh first?", "never reveal the expected design"),
+    "over_time": ("wrap_up_slot", "Seems like we have to move on from this one. What's the main trade-off in what you have, and what would you do next?", ""),
+}
+
+PACK_DEFAULT_BRANCHES: dict[str, dict[str, tuple[str, str, str]]] = {
+    "behavioural": _BEHAVIOURAL_DEFAULTS,
+    "system-design": {
+        **_DESIGN_DEFAULTS,
+        "stuck": ("give_hint", "Let's take a step back. What does the simplest version of this system need to do?",
+                  "next step of the hint ladder: a dimension they skipped, never a component"),
+        "strong_design": ("ask_follow_up", "Okay. What are the main trade-offs, and how would it fail?", ""),
+    },
+    "lld": {
+        **_DESIGN_DEFAULTS,
+        "stuck": ("give_hint", "Let's take a step back. What are the main things this system has to keep track of?",
+                  "next step of the hint ladder: a missing responsibility or entity, never a class diagram or a pattern"),
+        "wrong_approach": ("probe_deeper", "Walk me through one flow end to end with that design.", ""),
+        "partially_correct": ("ask_follow_up", "Which requirement does this not handle yet?", ""),
+        "correct_suboptimal": ("probe_deeper", "What happens to this design when a second kind comes in?", ""),
+        "correct_optimal": ("ask_follow_up", "Okay. Now a new requirement comes in. What changes?", "the extensibility follow-up, chosen from their own design"),
+        "bug_in_code": ("ask_dry_run", "Walk me through what this class does when that call comes in.", "point at where it shows, never the fix; ignore syntax slips"),
+    },
+    # A quiet proctor: no help, no verdict and no question about the solution (the pack's own lines).
+    "online-assessment": {
+        "stuck": ("encourage", "In the assessment you'd be on your own here; give it your best go.", "only if they ask for help; no approach, no hint"),
+        "long_silence": ("encourage", "Carry on.", "only if they speak to you: a silent, working candidate is left alone"),
+        "asks_clarification": ("clarify", "The statement and its examples show that.", "point at the statement, or one plain sentence of what the words say; no approach"),
+        "asks_hint": ("decline_politely", "In the assessment you'd be on your own here; give it your best go.", "no help in this round"),
+        "asks_for_answer": ("decline_politely", "I can't give that here; give it your best go.", "never reveal the answer key; nothing is offered instead"),
+        "off_topic": ("redirect", "Let's keep to the problems for now.", ""),
+        "over_time": ("wrap_up_slot", "It's time to move on from this one.", ""),
+        "nervous": ("encourage", "That's fine. Carry on when you're ready.", "no reassurance about how they are doing and no help"),
+        "wrong_approach": ("encourage", "Carry on.", "the proctor never comments on or asks about their solution: say nothing unless they asked you something"),
+        "partially_correct": ("encourage", "Carry on.", "the proctor never comments on or asks about their solution: say nothing unless they asked you something"),
+        "correct_suboptimal": ("encourage", "Carry on.", "the proctor never comments on or asks about their solution: say nothing unless they asked you something"),
+        "correct_optimal": ("encourage", "Carry on.", "the proctor never comments on or asks about their solution: say nothing unless they asked you something"),
+        "bug_in_code": ("encourage", "Carry on.", "the proctor never points at a bug or a mistake, not even by asking about it"),
+    },
+}
+
+
+def default_branch(condition: str, round_type: str | None = None) -> tuple[str, str, str]:
+    """The fallback rule (action, say, notes) for a condition, in the manner of the slot's round: the pack's own where the generic one
+    would break its rules (looked up by the exact round type, then by its family), else the generic one. A pinned action stays pinned."""
+    for key in (round_type, FAMILY_OF_ROUND.get(round_type or "")):
+        rule = PACK_DEFAULT_BRANCHES.get(key or "", {}).get(condition)
+        if rule:
+            pinned = PINNED_ACTIONS.get(condition)
+            return (pinned, rule[1], rule[2]) if pinned and rule[0] != pinned else rule
+    return DEFAULT_BRANCHES[condition]
+
 
 # ---------------------------------------------------------------- arc
 

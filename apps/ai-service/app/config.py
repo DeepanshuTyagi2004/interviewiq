@@ -221,6 +221,9 @@ class Settings(BaseSettings):
     # The early model check waits this long for another final transcript segment before it is sent (cost: a turn in several segments pays for one
     # call, not one per segment). The end of the turn sends it at once. 0 = send on every segment, as before.
     addressed_early_debounce_seconds: float = Field(0.3, alias="ADDRESSED_EARLY_DEBOUNCE_SECONDS", ge=0)
+    # How the talker's request is laid out (audit C5, 2026-12-12). "split": a problem's notes are one pinned message, identical on every turn on that problem, and
+    # the candidate's code is sent only while it changes, so a provider's prompt cache covers them. "legacy": both ride in the per-turn state, as before.
+    talker_prompt_layout: Literal["legacy", "split"] = Field("split", alias="TALKER_PROMPT_LAYOUT")
     interviewer_stt_keyterms: bool = Field(True, alias="INTERVIEWER_STT_KEYTERMS")      # nova-3 keyterm prompting from the resume, company and names
     # Speech-to-text provider (decided 2026-10-18): "sarvam" (saaras:v3-realtime over the realtime WebSocket) or "deepgram" (nova-3). Sarvam's realtime
     # model takes the keyterms as a plain-text `prompt` hint; its latency profile is fast, balanced or simulated; the silence that ends a turn on its

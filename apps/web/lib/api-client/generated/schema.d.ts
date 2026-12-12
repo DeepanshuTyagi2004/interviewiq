@@ -3147,7 +3147,23 @@ export interface components {
             profile: {
                 headline: string | null;
                 skills: string[];
+                /** @description Project names */
                 projects: string[];
+                /** @description A short view of each project (at most 6), so a follow-up can be about the candidate's own work. No links. */
+                project_details?: {
+                    name: string;
+                    stack: string[];
+                    /** @description At most 240 characters. */
+                    summary: string | null;
+                }[];
+                /** @description A short view of each job or internship (at most 5). No dates, no contact details. */
+                experience?: {
+                    title: string | null;
+                    company: string | null;
+                    /** @description At most 240 characters. */
+                    summary: string | null;
+                    internship: boolean;
+                }[];
             };
         };
         /** @description The only candidate-visible part of a blueprint. Never topics, problems or difficulty. */

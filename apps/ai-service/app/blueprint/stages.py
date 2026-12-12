@@ -13,8 +13,8 @@ from app.blueprint.models import ArcPhase, Branch, Expectations, Personalization
 from app.blueprint.selection import SlotPlan
 from app.blueprint.shapes import Shape
 from app.blueprint.trace import RunTrace, StageError
-from app.blueprint.vocabulary import (ACTIONS, DEFAULT_BRANCHES, PINNED_ACTIONS, UNSCORED_PHASES, family, is_culture_slot,
-                                      required_conditions, slot_round_type)
+from app.blueprint.vocabulary import (ACTIONS, DEFAULT_BRANCHES, PINNED_ACTIONS, UNSCORED_PHASES, default_branch, family,
+                                      is_culture_slot, required_conditions, slot_round_type)
 from app.config import Settings
 from app.rounds.compose import band_for, pack_for
 from app.rounds.pack import Band, RoundPack
@@ -144,6 +144,13 @@ async def persona_stage(ctx: Context, arc: list[ArcPhase], llm, trace: RunTrace,
 # ---------------------------------------------------------------- personalization
 
 
+def has_resume_material(profile) -> bool:
+    """The profile names at least one project or job with something to ask about (a description, a stack, or a title and employer)."""
+    projects = [p for p in (getattr(profile, "projects", None) or []) if getattr(p, "name", None) and (getattr(p, "summary", None) or getattr(p, "stack", None))]
+    jobs = [e for e in (getattr(profile, "experience", None) or []) if getattr(e, "title", None) or getattr(e, "company", None)]
+    return bool(projects or jobs)
+
+
 def _profile_view(ctx: Context) -> dict:
     return ctx.request.candidate_profile.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
 
@@ -177,6 +184,8 @@ async def personalization_stage(ctx: Context, llm, trace: RunTrace, settings: Se
                                 planned: list[str] | None = None, seed: str = "") -> PersonalizationOut:
     needs_probes = ctx.round_type == "hiring-manager"
     wants_questions = needs_probes or ctx.extra_part
+    # A pure behavioural round asks one follow-up about the candidate's own work when the profile describes any (audit 2026-12-12).
+    behavioural_probe = ctx.round_type == "behavioural" and has_resume_material(ctx.request.candidate_profile)
     rnd = ctx.request.round
     view = {**_round_view(ctx), "level": ctx.level,
             # Internal only (never shown to the candidate): what the round's own description says it covers.
@@ -189,6 +198,8 @@ async def personalization_stage(ctx: Context, llm, trace: RunTrace, settings: Se
 
     def check(out: PersonalizationOut) -> list[str]:
         problems = ["resume_probes needs at least one entry for a hiring-manager round"] if needs_probes and not out.resume_probes else []
+        if behavioural_probe and not out.resume_probes:
+            problems.append("resume_probes needs at least one entry: a behavioural follow-up about a project or job the profile names")
         if ctx.extra_part and not out.round_questions:
             problems.append("round_questions needs 2-4 entries: the round's topics and notes name parts its problems don't cover")
         coding = coding_round_questions(out) if wants_questions else []
@@ -199,7 +210,7 @@ async def personalization_stage(ctx: Context, llm, trace: RunTrace, settings: Se
         return problems
 
     out = await structured(llm, trace, "personalization", "personalization", P.PERSONALIZATION_SYSTEM,
-                           P.personalization_prompt(view, _profile_view(ctx), needs_probes, wants_questions), PersonalizationOut,
+                           P.personalization_prompt(view, _profile_view(ctx), needs_probes, wants_questions, behavioural_probe), PersonalizationOut,
                            settings, check=check)
     # Round questions belong only where the round has time for them; elsewhere they contradicted the slots.
     return out if wants_questions else out.model_copy(update={"round_questions": []})
@@ -221,26 +232,26 @@ def fill_missing(out: PlaybookOut, answer_key: dict) -> PlaybookOut:
     return out.model_copy(update=update) if update else out
 
 
-def backfill_branches(out: PlaybookOut, conditions: list[str]) -> PlaybookOut:
-    """Add the policy default rule for every required condition the playbook still lacks."""
+def backfill_branches(out: PlaybookOut, conditions: list[str], round_type: str | None = None) -> PlaybookOut:
+    """Add the policy default rule for every required condition the playbook still lacks, in the manner of the slot's round."""
     covered = {b.condition for b in out.branches}
     added = []
     for condition in conditions:
         if condition in covered:
             continue
-        action, say, notes = DEFAULT_BRANCHES[condition]
+        action, say, notes = default_branch(condition, round_type)
         added.append(Branch(condition=condition, action=action, say=say, notes=("default rule (backfilled)" + (f": {notes}" if notes else ""))))
     return out.model_copy(update={"branches": [*out.branches, *added]})
 
 
-def pin_actions(out: PlaybookOut) -> tuple[PlaybookOut, list[str]]:
+def pin_actions(out: PlaybookOut, round_type: str | None = None) -> tuple[PlaybookOut, list[str]]:
     """Replace a branch whose action contradicts policy (e.g. seen_before that doesn't switch questions)
     with the default rule. Returns the playbook and the conditions that were replaced."""
     branches, pinned = [], []
     for b in out.branches:
         want = PINNED_ACTIONS.get(b.condition)
         if want and b.action != want:
-            action, say, _notes = DEFAULT_BRANCHES[b.condition]
+            action, say, _notes = default_branch(b.condition, round_type)
             branches.append(Branch(condition=b.condition, action=action, say=say, notes="policy rule (pinned action)"))
             pinned.append(b.condition)
         else:
@@ -260,14 +271,14 @@ def _finish(text: str) -> str:
     return stripped[:-1].rstrip() + "." if stripped.endswith(":") else text
 
 
-def tidy_speech(out: PlaybookOut, persona_name: str) -> PlaybookOut:
+def tidy_speech(out: PlaybookOut, persona_name: str, round_type: str | None = None) -> PlaybookOut:
     ask = out.ask.model_copy(update={"opening": _finish(_unprefix(out.ask.opening, persona_name))})
     branches = []
     for b in out.branches:
         say = _finish(_unprefix(b.say, persona_name))
         if b.condition == "seen_before":
             # The playbook can't know which reserve the interviewer will move to, and named the wrong one.
-            say = DEFAULT_BRANCHES["seen_before"][1]
+            say = default_branch("seen_before", round_type)[1]
         branches.append(b.model_copy(update={"say": say}))
     return out.model_copy(update={"ask": ask, "branches": branches})
 
@@ -304,13 +315,13 @@ def drop_invented_names(text: str) -> str:
     return _INVENTED_NAME.sub(r"\1", text)
 
 
-def scrub_placeholders(out: PlaybookOut) -> PlaybookOut:
+def scrub_placeholders(out: PlaybookOut, round_type: str | None = None) -> PlaybookOut:
     """A repaired or backfilled playbook skips the repair check: a branch line that still carries a template slot
     ("you mentioned X") is replaced by the policy default for its condition."""
     branches = []
     for b in out.branches:
         if _PLACEHOLDER.search(b.say) and b.condition in DEFAULT_BRANCHES:
-            action, say, _ = DEFAULT_BRANCHES[b.condition]
+            action, say, _ = default_branch(b.condition, round_type)
             b = b.model_copy(update={"action": action if b.condition not in PINNED_ACTIONS else b.action, "say": say,
                                      "notes": "default rule (placeholder replaced)"})
         branches.append(b)
@@ -407,6 +418,7 @@ async def playbook_stage(ctx: Context, plans: list[SlotPlan], keyed: dict[str, d
     async def one(plan: SlotPlan) -> tuple[str, PlaybookOut]:
         item = keyed[plan.slot_id]
         conditions = conditions_for(plan)
+        slot_type = slot_round_type(ctx.round_type, plan.slot_id)
         timebox = per_slot.get(plan.slot_id, 0) if isinstance(per_slot, dict) else per_slot
         view = playbook_view(ctx, plan, item["problem"], item["answer_key"], persona, personalization, timebox)
         async with sem:
@@ -418,12 +430,12 @@ async def playbook_stage(ctx: Context, plans: list[SlotPlan], keyed: dict[str, d
                 # A playbook that is complete except for a few conditions gets the default rules for them.
                 if not isinstance(exc.partial, PlaybookOut):
                     raise
-                out = backfill_branches(exc.partial, conditions)
+                out = backfill_branches(exc.partial, conditions, slot_type)
                 trace.llm("playbooks", {"label": f"backfill:{plan.slot_id}", "attempt": 0, "valid": True,
                                         "backfilled": [b.condition for b in out.branches if b.notes.startswith("default rule")],
                                         "validation_errors": []})
         out = fill_missing(out, item["answer_key"])
-        out, pinned = pin_actions(scrub_placeholders(tidy_speech(out, persona.persona.name)))
+        out, pinned = pin_actions(scrub_placeholders(tidy_speech(out, persona.persona.name, slot_type), slot_type), slot_type)
         if pinned:
             trace.llm("playbooks", {"label": f"pinned:{plan.slot_id}", "attempt": 0, "valid": True, "pinned": pinned,
                                     "validation_errors": []})

@@ -156,7 +156,7 @@ async def cmd_run(args: argparse.Namespace) -> int:
     talker, fallback, director = build_chats(settings)
     try:
         run = await simulate(blueprint, context, lines, talker, director, fallback_chat=fallback, out=lambda s: transcript.append(str(s)),
-                             addressed_mode=settings.addressed_check)
+                             addressed_mode=settings.addressed_check, talker_layout=settings.talker_prompt_layout)
     finally:
         await talker.aclose()
         if fallback is not None:
@@ -217,7 +217,7 @@ async def cmd_persona(args: argparse.Namespace) -> int:
     talker, fallback, director = build_chats(settings)
     try:
         run = await simulate(blueprint, context, persona, talker, director, fallback_chat=fallback, out=lambda s: transcript.append(str(s)),
-                             addressed_mode=settings.addressed_check)
+                             addressed_mode=settings.addressed_check, talker_layout=settings.talker_prompt_layout)
     finally:
         await talker.aclose()
         if fallback is not None:

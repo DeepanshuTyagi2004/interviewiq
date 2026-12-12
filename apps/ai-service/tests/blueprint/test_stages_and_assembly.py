@@ -78,6 +78,28 @@ def test_hiring_manager_personalization_requires_resume_probes():
         asyncio.run(ST.personalization_stage(ctx, FakeLLM({"personalization": empty}), MemoryTrace(), _Settings()))
 
 
+def test_a_pure_behavioural_round_requires_one_resume_probe_when_the_profile_has_material():
+    """(audit 2026-12-12) The profile names a project with a description: the round gets a follow-up about it. Without material, or in a
+    coding round, probes stay optional."""
+    from app.blueprint import prompts as P
+    empty = {"rapport_hooks": [], "resume_probes": [], "level_expectations": "Tells real stories with their own part clear."}
+    ctx = build_context(request("behavioural", round={"type": "behavioural"}))
+    assert ST.has_resume_material(ctx.request.candidate_profile)
+    with pytest.raises(StageError):
+        asyncio.run(ST.personalization_stage(ctx, FakeLLM({"personalization": empty}), MemoryTrace(), _Settings()))
+    one = {**empty, "resume_probes": [{"prompt": "On the Split app, what did you decide yourself?", "grounded_in": "Split app", "what_it_tests": "ownership"}]}
+    llm = FakeLLM({"personalization": one})
+    out = asyncio.run(ST.personalization_stage(ctx, llm, MemoryTrace(), _Settings()))
+    assert len(out.resume_probes) == 1
+    thin = build_context(request("behavioural", round={"type": "behavioural"}, candidate_profile={"projects": [], "experience": []}))
+    assert not ST.has_resume_material(thin.request.candidate_profile)
+    assert asyncio.run(ST.personalization_stage(thin, FakeLLM({"personalization": empty}), MemoryTrace(), _Settings())).resume_probes == []
+    coding = build_context(request("dsa"))
+    assert asyncio.run(ST.personalization_stage(coding, FakeLLM({"personalization": empty}), MemoryTrace(), _Settings())).resume_probes == []
+    assert P.BEHAVIOURAL_PROBE_RULE in P.personalization_prompt({}, {}, False, False, True)
+    assert P.BEHAVIOURAL_PROBE_RULE not in P.personalization_prompt({}, {}, False, False) and "optional for this round" in P.personalization_prompt({}, {}, False, False)
+
+
 def _blueprint(ctx, style="calm, asks why") -> Blueprint:
     persona = PersonaStageOut.model_validate({**PERSONA, "persona": {**PERSONA["persona"], "style": style}})
     arc, per_slot, _ = ST.plan_arc(ctx, 2)

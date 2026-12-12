@@ -10,7 +10,7 @@ import json
 KEY_VERSION = "k2"            # DSA keys: sandbox-verified solutions; k2 adds a reviewer pass over the prose
 EXTRAS_KEY_VERSION = "k3"     # other rounds; k2 company-neutral, k3 per level band (one key had served freshers and staff alike)
 PERSONA_VERSION = "p4"   # p3: the seeded name is given, not chosen
-PERSONALIZATION_VERSION = "z4"   # z2: round questions for what the round's notes call for
+PERSONALIZATION_VERSION = "z5"   # z2: round questions for what the round's notes call for
 PLAYBOOK_VERSION = "b5"       # b2: condition meanings, company, candidate and level rules; b3: STAR stays the candidate's, no placeholders
 
 # Bank categories that belong to one company's culture; a key may name that company only for these.
@@ -200,9 +200,18 @@ PERSONALIZATION_SYSTEM = PLATFORM + (
 )
 
 
-def personalization_prompt(round_view: dict, profile: dict, needs_probes: bool, round_questions: bool | None = None) -> str:
+# DRAFT wording (owner review). A pure behavioural round whose candidate has a project or a job on their profile gets one probe about it
+# (audit 2026-12-12): the live interviewer asks it once as a follow-up (interviewer/prompts.py RESUME_PROBE_OWED).
+BEHAVIOURAL_PROBE_RULE = ("At least 1 resume_probe is REQUIRED (1-2): a behavioural follow-up about one project or job the profile names, in the round's "
+                          "own manner (what they themselves did there, a decision they made, a disagreement, something that went wrong and what they "
+                          "changed). Name the project or job in the question. Never a technical quiz and never a hypothetical.")
+
+
+def personalization_prompt(round_view: dict, profile: dict, needs_probes: bool, round_questions: bool | None = None,
+                           behavioural_probe: bool = False) -> str:
     probes_rule = ("At least 2 resume_probes are REQUIRED (a project or experience deep-dive). If the profile is thin, "
                    "ground them in education, listed skills or coding practice." if needs_probes
+                   else BEHAVIOURAL_PROBE_RULE if behavioural_probe
                    else "resume_probes are optional for this round (0-2).")
     if round_questions is None:
         round_questions = needs_probes
