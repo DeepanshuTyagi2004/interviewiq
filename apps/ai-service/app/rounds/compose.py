@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from dataclasses import asdict
 
-from app.blueprint.vocabulary import family
+from app.blueprint.vocabulary import canonical_round_type, family
 from app.rounds import behavioural, dsa, hiring_manager, lld, online_assessment, system_design
 from app.rounds.base import BASE_DIRECTOR, BASE_DIRECTOR_HEAD, BASE_TALKER, BASE_TALKER_TAIL
 from app.rounds.pack import TALKER_HEADINGS, TALKER_SECTIONS, Band, RoundPack
@@ -28,10 +28,14 @@ def band_for(level: str | None) -> Band:
 
 
 def pack_for(round_type: str | None) -> RoundPack:
-    """The pack registered for this exact round type, else for its family, else the DSA pack."""
+    """The pack registered for this exact round type; else for the round type an older name stands for (`ROUND_TYPE_ALIASES`); else for its
+    family. An unknown name gets the DSA pack through `family`, which logs it: the fallback is explicit, never silent."""
     if round_type in PACKS:
         return PACKS[round_type]
-    return PACKS.get(family(round_type or ""), PACKS["dsa"])
+    known = canonical_round_type(round_type)
+    if known in PACKS:
+        return PACKS[known]
+    return PACKS[family(round_type)]
 
 
 def _overlay_line(pack: RoundPack, band: Band) -> str:
