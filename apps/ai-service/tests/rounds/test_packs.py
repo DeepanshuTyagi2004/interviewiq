@@ -127,3 +127,17 @@ def test_a_legacy_non_dsa_blueprint_reads_its_canonical_level_not_the_display_la
     bp = {"round": {"type": "behavioural", "level": "SDE II", "level_canonical": "intern"}}
     assert rules_of(bp)["band"] == "early"
     assert rules_of({"round": {"type": "behavioural", "level": "SDE II"}})["band"] == "mid"
+
+
+def test_the_assessment_promises_no_code_run():
+    """Nothing runs the candidate's code in the mock (audit 2026-12, section 4): the proctor's line for "is this correct?" used to say
+    "You'd find out when it runs"."""
+    from app.blueprint.policies import policies
+    from app.rounds import online_assessment as OA
+    rules = compose_rules("online-assessment", "fresher")
+    how = next(r.how for r in policies("online-assessment").requests if r.kind == "ask_if_correct")
+    assert how == OA.CHECK_LINE and OA.CHECK_LINE in rules["talker"]
+    for text in (rules["talker"], rules["director"], how):
+        assert "when it runs" not in text and "find out" not in text
+    assert "never say or imply that it will be run, tested or checked now" in rules["talker"]
+    assert not any(__import__("re").search(p, OA.CHECK_LINE, __import__("re").I) for p in OA.PACK.banned_spoken)
