@@ -73,7 +73,7 @@ const sha = (text: string) => createHash("sha256").update(text).digest("hex");
  * would leave blueprints prepared before it running as they were). Bump it then. Must equal PREP_VERSION in the AI service's
  * app/blueprint/pipeline.py.
  */
-export const PREP_VERSION = "packs-1";
+export const PREP_VERSION = "packs-2";
 
 /** The fingerprint parts (spec §5.1); the AI service computes the same split for its cache. */
 export function fingerprint(req: Omit<BlueprintRunRequest, "input_hash" | "input_parts">): { hash: string; parts: Record<string, string> } {

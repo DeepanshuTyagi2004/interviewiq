@@ -10,7 +10,7 @@ Application services: mostly classes built in [../container.ts](../container.ts)
 - Profile: `CandidateProfileService`, `ProfileService` (GitHub refresh and disconnect), `LinkedInImportService`, `assembleProfileBands` (descriptive only), `ProfileScoringService` (`RECALCULATION_LIMIT` 3, `scoringWeek`).
 - Catalogue and research: `CatalogueSeeder`, `CompanyEnrichmentService`, `companyDraftPublication`, `COMPANY_SECTORS`, enrichment prefill builders (`companyPrefill`, `jdPrefill`, `mergePrefill`, ...), `isHiddenCompany`, `visibleJds`, `resolveJdBrief`, `briefRounds`, `JdFitService`.
 - Loops: `LoopService` (processes, loops, targets, official graph).
-- Interviews: `InterviewSessionService` (`SLOT_MINUTES` 60, `InterviewSessionError`), `InterviewAccess` (`assertCanInterview`), `LiveAvailability`, `LiveSessionService` (`REDISPATCH_AFTER_MS` 30000), `BlueprintPrepService` (`PREP_VERSION` "packs-1", `fingerprint`, `resolveRound`), `RoundEvaluationService` (`DISPUTE_WINDOW_DAYS` 14, `MAX_DISPUTES` 3, `MAX_START_FAILURES` 3), `toRoundReport` and `reportExtras` in `reportMapper.ts`.
+- Interviews: `InterviewSessionService` (`SLOT_MINUTES` 60, `InterviewSessionError`), `InterviewAccess` (`assertCanInterview`), `LiveAvailability`, `LiveSessionService` (`REDISPATCH_AFTER_MS` 30000), `BlueprintPrepService` (`PREP_VERSION` "packs-2", `fingerprint`, `resolveRound`), `RoundEvaluationService` (`DISPUTE_WINDOW_DAYS` 14, `MAX_DISPUTES` 3, `MAX_START_FAILURES` 3), `toRoundReport` and `reportExtras` in `reportMapper.ts`.
 
 ## Invariants
 

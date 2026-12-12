@@ -10,7 +10,7 @@ from app.rounds import behavioural, dsa, hiring_manager, lld, online_assessment,
 from app.rounds.base import BASE_DIRECTOR, BASE_DIRECTOR_HEAD, BASE_TALKER, BASE_TALKER_TAIL
 from app.rounds.pack import TALKER_HEADINGS, TALKER_SECTIONS, Band, RoundPack
 
-RULES_VERSION = "rules1"
+RULES_VERSION = "rules2"     # rules2 (2026-12-12): the LLD code part is stated, the assessment promises no code run
 
 # Registered packs, keyed by round type or by family.
 PACKS: dict[str, RoundPack] = {"dsa": dsa.PACK, "system-design": system_design.PACK, "lld": lld.PACK, "behavioural": behavioural.PACK,
@@ -65,13 +65,19 @@ def _item_rules(pack: RoundPack) -> dict:
     return {"behavioural": {"talker": "\n".join(behavioural.PACK.item_talker), "director": "\n".join(behavioural.PACK.item_director)}}
 
 
-def compose_rules(round_type: str | None, level: str | None, focus: str | None = None) -> dict:
+def compose_rules(round_type: str | None, level: str | None, focus: str | None = None, code_part: bool | None = None) -> dict:
+    """`code_part` is prep's decision for an LLD round (does the candidate write the core classes?): the talker's rule then states it instead of
+    leaving it to be read from the round's format. None (an older blueprint, or another pack) keeps the pack's text as it is."""
     pack, band = pack_for(round_type), band_for(level)
+    talker, flags = compose_talker(pack, band), asdict(pack.flags)
+    if pack.pack_id == "lld" and code_part is not None:
+        talker = talker.replace(lld.CODE_BY_FORMAT, lld.CODE_YES if code_part else lld.CODE_NO)
+        flags["code_part"] = bool(code_part)
     return {
         "version": RULES_VERSION, "pack": pack.pack_id, "band": band,
-        "talker": compose_talker(pack, band), "director": compose_director(pack, band),
+        "talker": talker, "director": compose_director(pack, band),
         "item_rules": _item_rules(pack),
-        "flags": asdict(pack.flags), "words": asdict(pack.words), "part_nouns": [pack.words.some_part, pack.words.the_part],
+        "flags": flags, "words": asdict(pack.words), "part_nouns": [pack.words.some_part, pack.words.the_part],
         "link_examples": pack.link_examples, "link_intent": pack.link_intent,
         "live_policies": dict(pack.live_policy_overrides), "focus": focus, "banned_spoken": list(pack.banned_spoken),
     }
