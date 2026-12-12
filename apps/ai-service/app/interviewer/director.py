@@ -82,13 +82,12 @@ class Director:
         self.on_failure = on_failure
         self.gap_for = gap_for              # None: no pacing at all (tests): no gap, no worth check, no back-off; the run passes `default_gap`
         self.worth_running = worth_running  # non-urgent reasons run only when this says something worth reading changed (or STALE_RUN_S passed)
-        self.stamp = stamp                  # called as a run starts; its value goes to on_brief's meta ("stamp"): what the conversation looked like when it was asked
+        self.stamp = stamp                  # called as a run's request is built; its value goes to on_brief's meta ("stamp"): what the conversation looked like to this brief
         self._clock, self._sleep = clock, sleep
         self._last_started: float | None = None
         self._backoff_until = 0.0
         self._retried: set[str] = set()
         self._pending: set[str] = set()
-        self._asked_stamp: Any = None
         self._task: asyncio.Task | None = None
         self.runs = 0
         self.failures = 0
@@ -98,8 +97,6 @@ class Director:
     def trigger(self, reasons: set[str]) -> None:
         if not reasons:
             return
-        if not self._pending and self.stamp is not None:
-            self._asked_stamp = self.stamp()      # what the conversation looked like when this run was ASKED for (not when the pacing let it start)
         self._pending |= set(reasons)
         if self._task is None or self._task.done():
             self._task = asyncio.create_task(self._loop())
@@ -128,7 +125,10 @@ class Director:
             reasons, self._pending = self._pending, set()
             started = time.perf_counter()
             self._last_started = self._clock()
-            stamp = self._asked_stamp if self.stamp is not None else None
+            # Stamped as the request is built, not when the run was asked for: the pacing can hold a run for seconds, and the request then holds every
+            # turn spoken meanwhile. Dating it from the ask called a brief that had seen everything late and dropped it (audit section 3, 2026-12-12).
+            # Taken before the build (which may wait on a board snapshot), so a turn that lands during the build can only make the brief look older.
+            stamp = self.stamp() if self.stamp is not None else None
             try:
                 messages = await self.build_messages()
                 data, usage = await self.chat.json(messages, "brief", BRIEF_SCHEMA)

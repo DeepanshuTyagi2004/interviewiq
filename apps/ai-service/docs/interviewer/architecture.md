@@ -29,7 +29,7 @@ speech-to-text (Sarvam realtime or Deepgram)             worker.build_stt
    |     resets the dead-STT count; if the rules cannot place the words,
    |     starts the model addressed check early (_start_early_addressed, 1.2 s)
    v
-turn detector + endpointing wait (0.5 s talk, 1.5 s on a problem)   agent.build_turn_handling, run._sync_endpointing
+turn detector + endpointing wait (0.5 s quick parts, 1.0 s long answers, 1.5 s working a problem)   agent.build_turn_handling, run._sync_endpointing
    |
    v
 InterviewerAgent.on_user_turn_completed --> InterviewRun.on_user_text
@@ -52,7 +52,11 @@ TalkerTurn.run (talker model, streamed)
    |   each sentence --> TalkerTurn._screen --> LeakGuard and the rules
    |   held until the tools ran: hint-like, "pulling it up" and coding-announcement sentences
    |   tool calls --> ToolExecutor.execute (refusals return a reason)
-   |   all sentences blocked: a fill line (said.neutral; "neutral:question" when they asked something)
+   |   their words since the last played turn answer the open question (conductor.answers): it is marked answered (said.mark_answered);
+   |       an answered question no longer counts toward a loop, and its words may be used again later in the round
+   |   a first sentence that restates them: dropped; its neutral acknowledgement is kept when a question follows (acknowledgement_of)
+   |   all sentences blocked: a fill line (said.neutral; "neutral:question" when they asked something; the open question itself, once,
+   |       when the turn was held back only for asking it again in the same words)
    |   blocked down to acknowledgements although it asked: one re-ask, no tools (REASK_ONE_QUESTION)
    |   a broken stream: what was said stays, an unterminated tail is dropped
    v
@@ -76,7 +80,7 @@ A tick runs every second (`InterviewRun.tick`, `Conductor.tick`): the dead speec
 4. The request is laid out for the prompt cache: `[system, director_stable_text, director_transcript_text, volatile state]` (`prompts.director_messages`). The stable message is identical all round; the transcript is one JSON line per turn and its window moves only in blocks of `TRANSCRIPT_CHUNK` (40) once past `TRANSCRIPT_CAP` (120) (`transcript_start`); code goes in windowed (`workspace.window_code`). `prompts.director_payload` reads a request back as one dict. `InterviewRun.warm_director` sends the stable prefix once with `max_tokens=1` when the blueprint is loaded.
 5. The director chat is `FailoverChat`: the primary with `INTERVIEWER_DIRECTOR_TIMEOUT_SECONDS` (15 s), then the fallback model only while `INTERVIEWER_DIRECTOR_TOTAL_BUDGET_SECONDS` (25 s) has at least `FailoverChat.MIN_FALLBACK_S` (3 s) left; never on a billing error. With sticky routing the first upstream provider that answers is kept for the round (`OpenRouterChat._routing_now`), unless `INTERVIEWER_DIRECTOR_PROVIDER_ORDER` pins one.
 6. Failures: `Director._failed` asks again once for `RETRY_REASONS` (`item`, `flow`, `conduct`) and backs off after `BACKOFF_AFTER` (2) failures in a row: `BACKOFF_BASE_S` (30 s) doubling to `BACKOFF_CAP_S` (240 s); a billing error waits the cap. The run only notes a refused key (`_on_director_failure`) and never counts a director failure as a small-check failure.
-7. Each run is stamped with `Conductor.candidate_turns` when it is asked for (the first trigger of a pending set), not when the pacing lets it start (`Director.stamp`, `Director.trigger`). `InterviewRun._on_brief` checks the age first: a brief `STALE_BRIEF_TURNS` (2) or more candidate turns late is only recorded (summary and tone kept; goal, move, signal and plan changes dropped) and one fresh run is asked for. Otherwise `Conductor.apply_brief` validates plan changes (`_apply_change`) and records the problem signal. A brief for a part already left is stale and asks for one fresh run (`stale`). A brief that arrives while the candidate is away is stored at once and applied when they return.
+7. Each run is stamped with `Conductor.candidate_turns` as its request is built (`Director.stamp`, `Director._loop`), so a run the pacing held is dated by what its request holds, not by when it was asked for (changed 2026-12-12). `InterviewRun._on_brief` checks the age first: a brief `STALE_BRIEF_TURNS` (2) or more candidate turns late is only recorded (summary and tone kept; its goal, move, signal and plan changes dropped, and the older brief's goal and move dropped with them, so the talker is shown no brief) and one fresh run is asked for, also when no brief existed yet. Otherwise `Conductor.apply_brief` validates plan changes (`_apply_change`) and records the problem signal. A brief for a part already left is stale and asks for one fresh run (`stale`). A brief that arrives while the candidate is away is stored at once and applied when they return.
 8. The kept brief reaches the talker through `prompts.state_block`: goal, next move, tone, its age in candidate turns, and the candidate's current approach when `approach_viable` is `yes` or `no`.
 
 The director never speaks. Its plan changes pass the same gates as the talker's moves (`may_leave_problem`, `can_advance`, the hint-first rule).
@@ -96,7 +100,7 @@ The director never speaks. Its plan changes pass the same gates as the talker's 
 | What the interviewer says | talker model, screened by code | `TalkerTurn.run`, `TalkerTurn._screen`, `LeakGuard.check_sentence` |
 | Which tools the model may call | code | `ToolExecutor.allowed` |
 | Whether a tool call is applied | code | `ToolExecutor.execute` and its handlers |
-| Whether an ask repeats one already made | code, per goal on a problem; per question in the problem's record | `Conductor._count_ask` (`gives_evidence`, `evidence_rev`), `Conductor.repeat_limit`, `Conductor.ask_record` / `held_ask` (talker rule `question_loop`) |
+| Whether an ask repeats one already made | code, per goal on a problem; per question in the problem's record | `Conductor._count_ask`, `_same_ask` (`answers`, `gives_evidence`, `evidence_rev`), `Conductor.repeat_limit`, `Conductor.ask_record` / `held_ask` (talker rule `question_loop`) |
 | Offering a hint | code (the offer), the candidate (the yes) | `Conductor.maybe_offer_hint`, `accepts_hint_offer` |
 | Leaving a problem | code | `Conductor.may_leave_problem` |
 | How a problem is going (`strong`, `adequate`, `struggling`) | director model | `Brief.problem_signal` -> `Conductor.signals` |
@@ -148,7 +152,7 @@ All on `Conductor` unless noted. `Conductor.checkpoint()` lists what survives a 
 | Orders | `orders` (`Order`: `kind`, `text`, `line`, `about`, `consumed`...) | What the talker must act on. `URGENT_ORDERS` are said at once; the rest wait for a pause. |
 | Signals | `signals` | The director's latest read per problem. |
 | Hints | `Item.hint_step`, `record_hint`, `offered_hints`, `hint_offer` | The ladder position, the steps offered, and the open offer (its time saved as an age). |
-| Asks | `_ask_log`, `ask_record`, `ask_streak`, `last_ask`, `ask_item`, `ask_intent`, `evidence_rev`, `ask_rev`, `ask_cand` | Repeat counting per goal; `ask_record` holds each problem's asked questions (at most 8) and their ask turns. `repeat_limit()` is 2 on a problem, 3 elsewhere. `_ask_log` is per process. |
+| Asks | `_ask_log`, `ask_record`, `ask_streak`, `asks_unanswered`, `last_ask`, `ask_item`, `ask_intent`, `evidence_rev`, `ask_rev`, `ask_cand` | Repeat counting per goal; `ask_record` holds each problem's asked questions (at most 8) and their ask turns. `repeat_limit()` is 2 on a problem, 3 elsewhere. `_ask_log` is per process. |
 | Owed answer | `reply_owed`, `owed_text` | Restored into the run's `unanswered` after a restart. |
 | Change asks | `change_requests`, `refusals`, `changes_round`, `gave_up_items`, `refusal_points`, `refusal_sentences` | Problem-change limits. |
 | Promises | `promises`, `promise_asks`, `promise_done` | What the outline promised. |

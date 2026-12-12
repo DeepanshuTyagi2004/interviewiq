@@ -79,8 +79,16 @@ def test_workspace_triggers_are_coalesced_into_one_run_per_gap_and_urgent_ones_s
     assert d.runs == 3 and len(started) == 3
 
 
-def test_the_brief_meta_carries_the_stamp_of_when_the_run_was_asked_for():
+def test_the_brief_meta_carries_the_stamp_of_when_its_request_was_built():
+    """(audit section 3, 2026-12-12) The stamp was taken when the run was asked for; the pacing can hold a run, and the request then holds every turn
+    spoken meanwhile, so a brief that had seen everything was dated late and dropped. Turns spoken while the model writes still age it."""
     got = []
+    n = {"turns": 4}
+
+    class SlowChat(FakeChat):
+        async def json(self, messages, *a, **k):
+            n["turns"] = 9                       # they speak while the model writes: the brief has NOT seen these
+            return await super().json(messages, *a, **k)
 
     async def build():
         return [{"role": "user", "content": "x"}]
@@ -89,14 +97,36 @@ def test_the_brief_meta_carries_the_stamp_of_when_the_run_was_asked_for():
         got.append(meta["stamp"])
 
     async def run():
-        n = {"turns": 4}
-        d = Director(FakeChat(briefs=[{"for_position": 1}]), build, on_brief, stamp=lambda: n["turns"])
+        d = Director(SlowChat(briefs=[{"for_position": 1}]), build, on_brief, stamp=lambda: n["turns"])
         d.trigger({"turns"})
-        n["turns"] = 9                           # they speak while the run is in flight
+        n["turns"] = 6                           # they speak after the run was asked for and before its request is built: the brief HAS seen these
         await d.idle()
 
     asyncio.run(run())
-    assert got == [4]
+    assert got == [6]
+
+
+def test_a_run_held_by_the_pacing_is_stamped_when_it_starts_and_each_run_gets_its_own_stamp():
+    got = []
+    n = {"turns": 1}
+
+    async def build():
+        return [{"role": "user", "content": "x"}]
+
+    async def on_brief(brief, meta):
+        got.append(meta["stamp"])
+
+    async def run():
+        d = Director(FakeChat(briefs=[{"for_position": 1}] * 2), build, on_brief, gap_for=lambda r: 0.05, stamp=lambda: n["turns"])
+        d.trigger({"turns"})
+        await d.idle()
+        d.trigger({"turns"})                     # asked at once, held by the gap
+        await asyncio.sleep(0.01)
+        n["turns"] = 5                           # spoken while it waits: in the request when it is built
+        await d.idle()
+
+    asyncio.run(run())
+    assert got == [1, 5]
 
 
 def test_the_brief_carries_the_candidates_current_approach():

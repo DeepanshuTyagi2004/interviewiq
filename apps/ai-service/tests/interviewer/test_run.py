@@ -1,6 +1,7 @@
 """The run: one interview end to end with fakes (no LiveKit, no network)."""
 import asyncio
 import json
+import pytest
 
 from app.interviewer.lines import LINES, contains, matches
 from app.interviewer.llm import StreamEvent
@@ -4729,6 +4730,96 @@ def test_the_endpointing_wait_is_short_in_conversation_and_long_while_a_problem_
     assert asyncio.run(go()) == [0.5, 1.5, 0.5]
 
 
+def _waits_through(run):
+    """Walk the plan part by part and collect {item id or phase: the wait the run would hand the voice there}."""
+    seen: dict[str, float] = {}
+    c = run.conductor
+    for _ in range(40):
+        cur = c.current()
+        seen.setdefault(cur.item_id if cur.kind == "slot" or cur.item_id == "deep_dive" else cur.phase, run._endpointing_wait())
+        before = c.current().item_id
+        c.next_item("test")
+        if c.current().item_id == before:
+            break
+    return seen
+
+
+def test_the_wait_follows_what_the_candidate_is_doing_long_on_a_problem_middle_for_long_answers_short_for_quick_parts():
+    """Audit 2026-12-12: 1.5 s on every slot made each behavioural follow-up a beat late, and 0.5 s in the deep dive answered a pause mid-story."""
+    async def go():
+        run, _, _ = make([say("Hello.")], endpointing_conversation_s=0.5, endpointing_problem_s=1.5, endpointing_talk_s=1.0)
+        _with_deep_dive(run)
+        run = InterviewRun(run.d)
+        run.speaker = _TunableSpeaker()
+        await run.start(None)
+        return _waits_through(run)
+
+    waits = asyncio.run(go())
+    assert waits["greeting"] == 0.5 and waits["candidate_questions"] == 0.5 and waits["wrap_up"] == 0.5      # quick parts keep the short wait
+    assert waits["core-1"] == 1.5 and waits["core-2"] == 1.5                                              # coding: they think aloud
+    assert waits["candidate_intro"] == 1.0 and waits["deep_dive"] == 1.0                                  # long spoken answers
+
+
+@pytest.mark.parametrize("round_type, expected", [("behavioural", 1.0), ("hiring-manager", 1.0), ("system-design", 1.5), ("lld", 1.5),
+                                                  ("dsa", 1.5), ("online-assessment", 1.5)])
+def test_a_question_slot_of_a_talking_round_gets_the_talk_wait_and_a_problem_they_work_on_keeps_the_problem_wait(round_type, expected):
+    from tests.interviewer.test_conductor import _round_blueprint
+
+    async def go():
+        deps = RunDeps(blueprint=_round_blueprint(round_type, slots=2, reserves=0), context=context(), talker_chat=FakeChat([say("Hello.")]),
+                       director_chat=FakeChat(briefs=[]), workspace=FakeWorkspace(), api=FakeApi(), store=MemoryStore(), clock=Clock(),
+                       first_token_timeout_s=0.2, append_retry_s=0.0, endpointing_conversation_s=0.5, endpointing_problem_s=1.5, endpointing_talk_s=1.0)
+        run = InterviewRun(deps)
+        run.speaker = _TunableSpeaker()
+        await run.start(None)
+        while run.conductor.current().kind != "slot":
+            run.conductor.next_item("test")
+        run._sync_endpointing()
+        return run.speaker.waits[-1], run._endpointing_wait()
+
+    assert asyncio.run(go()) == (expected, expected)
+
+
+def test_a_side_thread_gets_the_talk_wait_even_when_it_was_opened_from_a_problem():
+    async def go():
+        run, _, _ = make([say("Hello.")], endpointing_talk_s=1.0)
+        await run.start(None)
+        c = run.conductor
+        while c.current().kind != "slot":
+            c.next_item("test")
+        assert run._endpointing_wait() == 1.5
+        c.current().kind, c.current().phase = "thread", "thread"       # the interviewer's own thread (conductor.open_thread builds such an item)
+        return run._endpointing_wait()
+
+    assert asyncio.run(go()) == 1.0
+
+
+def test_a_zero_talk_wait_keeps_the_old_two_way_rule():
+    from tests.interviewer.test_conductor import _round_blueprint
+
+    async def go():
+        deps = RunDeps(blueprint=_round_blueprint("behavioural", slots=1, reserves=0), context=context(), talker_chat=FakeChat([say("Hello.")]),
+                       director_chat=FakeChat(briefs=[]), workspace=FakeWorkspace(), api=FakeApi(), store=MemoryStore(), clock=Clock(),
+                       first_token_timeout_s=0.2, append_retry_s=0.0, endpointing_talk_s=0.0)
+        run = InterviewRun(deps)
+        run.speaker = _TunableSpeaker()
+        await run.start(None)
+        return _waits_through(run)
+
+    waits = asyncio.run(go())
+    assert waits["candidate_intro"] == 0.5 and waits["core-1"] == 1.5 and waits["candidate_questions"] == 0.5
+
+
+def test_the_talk_wait_is_a_setting_with_a_default_of_one_second_and_the_worker_passes_it_on():
+    import inspect
+    from app.config import Settings
+    from app.interviewer import worker
+    field = Settings.model_fields["interviewer_endpointing_talk_delay_seconds"]
+    assert field.default == 1.0 and field.alias == "INTERVIEWER_ENDPOINTING_TALK_DELAY_SECONDS" and field.metadata[0].ge == 0
+    assert "endpointing_talk_s=settings.interviewer_endpointing_talk_delay_seconds" in inspect.getsource(worker)
+    assert RunDeps.__dataclass_fields__["endpointing_talk_s"].default == 1.0
+
+
 def test_a_zero_problem_wait_or_a_speaker_without_the_hook_leaves_the_session_alone():
     async def go():
         run, _, _ = make([say("Hello.")], endpointing_problem_s=0.0)
@@ -5095,6 +5186,70 @@ def test_a_lagging_brief_applies_no_signal_and_no_plan_change_and_asks_for_one_r
     # The first lagging brief asks for one re-run; the scripted brief that comes back is for a part the plan has left (position 0), so the stale path asks once
     # more for the part now current (two calls). The second lagging brief asks for nothing: a re-run that is itself stale never asks again (no loop).
     assert after_first == 2 and reruns == 2
+
+
+def test_a_late_brief_drops_the_older_goal_and_move_too_and_keeps_only_its_tone_and_summary():
+    """(audit section 3, 2026-12-12) A late brief left the OLDER brief's goal and move showing (with the new tone): the oldest read of all steered the talker."""
+    from app.interviewer.brief import Brief
+
+    async def go():
+        run, deps, _ = make([], briefs=[{"for_position": 99, "goal": "again"}] * 3)
+        await run.start(None)
+        await run.director.idle()
+        run.conductor.candidate_turns += 3
+        run.brief, run.brief_for = {"goal": "older", "next_move": {"action": "probe", "detail": "the old thing"}, "tone": "neutral"}, run.conductor.position
+        body = {"for_position": run.conductor.position, "goal": "late", "next_move": {"action": "probe", "detail": "late thing"},
+                "tone": "warmer", "summary": "They moved to a heap."}
+        await run._on_brief(Brief.model_validate(body), {"triggers": ["turns"], "stamp": 0})
+        view, kept = run._view([], []), dict(run.brief)
+        await run.director.idle()
+        return run, deps, view, kept
+
+    run, deps, view, kept = asyncio.run(go())
+    assert kept == {"tone": "warmer"} and run.summary == "They moved to a heap."
+    assert view["brief"] is None                                     # neither the late goal nor the older one reaches the talker
+    lagging = [b for b in deps.store.briefs if "outcome" in b and b["outcome"].get("lagging")]
+    assert lagging and lagging[0]["outcome"]["applied"] == []
+
+
+def test_a_late_first_brief_is_not_installed_just_because_none_exists_and_one_fresh_run_is_asked():
+    """(audit section 3, 2026-12-12) With no brief showing, a late one was installed whole (goal and move) and no fresh run was asked for."""
+    from app.interviewer.brief import Brief
+
+    async def go():
+        run, deps, _ = make([], briefs=[{"for_position": 99, "goal": "again"}] * 3)
+        await run.start(None)
+        await run.director.idle()
+        run.conductor.candidate_turns += 2
+        run.brief, run.brief_for = None, None
+        before = len(deps.director_chat.calls)
+        body = {"for_position": run.conductor.position, "goal": "late", "next_move": {"action": "probe", "detail": "late thing"}, "tone": "warm"}
+        await run._on_brief(Brief.model_validate(body), {"triggers": ["turns"], "stamp": 0})
+        view = run._view([], [])
+        asked = run._lag_rerun_pending
+        await run.director.idle()
+        return run, view, asked, len(deps.director_chat.calls) - before
+
+    run, view, asked, reruns = asyncio.run(go())
+    assert view["brief"] is None and asked is True and reruns >= 1
+
+
+def test_a_brief_one_turn_old_is_still_installed_and_shown_with_its_age():
+    """The negative: one candidate turn of lag is under STALE_BRIEF_TURNS, so the brief is applied and shown (dated for the talker)."""
+    from app.interviewer.brief import Brief
+
+    async def go():
+        run, deps, _ = make([], briefs=[{"for_position": 99, "goal": "again"}] * 3)
+        await run.start(None)
+        await run.director.idle()
+        run.conductor.candidate_turns += 1
+        body = {"for_position": run.conductor.position, "goal": "fresh enough", "next_move": {"action": "probe", "detail": "this"}, "tone": "warm"}
+        await run._on_brief(Brief.model_validate(body), {"triggers": ["turns"], "stamp": run.conductor.candidate_turns - 1})
+        return run, run._view([], [])
+
+    run, view = asyncio.run(go())
+    assert view["brief"]["goal"] == "fresh enough" and view["brief_age"] == 1
+    assert run._lag_rerun_pending is False
 
 
 def test_a_turn_record_that_fails_to_store_is_tried_once_more():

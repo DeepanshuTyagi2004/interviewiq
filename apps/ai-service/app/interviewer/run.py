@@ -21,14 +21,14 @@ from app.interviewer.addressed import (ASK_ARMED_S, NUDGE_AFTER_S, QUICK_QUESTIO
                                        apply_volume, classify_by_model, classify_by_rules, has_question_cue, has_direct_ask_cue, is_invite,
                                        is_question_shaped, repeats)
 from app.interviewer.brief import BRIEF_SCHEMA, Brief
-from app.interviewer.closing import (is_acknowledgement, asked_for_walkthrough, awaiting_answer, asks_for_help, narrating_a_walkthrough, trails_off, asks_for_constraints, asks_for_format, asks_for_hint, asks_to_explain, asks_for_simpler, _CONCLUDES, announces_coding_now, unsaid_warnings, addresses_the_candidate, announces_problem, asks_for_introduction, ends_with_goodbye, asks_for_next_problem, asks_for_questions, asks_if_right, asks_to_trace, asks_yes_no, states_assumption,
+from app.interviewer.closing import (is_acknowledgement, says_dont_know, asked_for_walkthrough, awaiting_answer, asks_for_help, narrating_a_walkthrough, trails_off, asks_for_constraints, asks_for_format, asks_for_hint, asks_to_explain, asks_for_simpler, _CONCLUDES, announces_coding_now, unsaid_warnings, addresses_the_candidate, announces_problem, asks_for_introduction, ends_with_goodbye, asks_for_next_problem, asks_for_questions, asks_if_right, asks_to_trace, asks_yes_no, states_assumption,
                                      asks_for_a_moment, asks_format_check, asks_interviewer_to_edit, asks_to_change_problem, gives_outline, grants_a_pause, makes_a_request,
                                      closes_coding_part, asks_about_a_property, is_farewell, is_line_check, leaves_the_part, matches_probe, moves_to_another_problem,
                                      needs_no_reply, promised_topic, promises_to_return, refusal_points, says_done_coding, says_starting_to_code, says_the_problem_line, starts_coding)
 from app.interviewer.change_decision import DECISION_TEMPERATURE, DECISION_TIMEOUT_S, decide_change, fallback_action
-from app.interviewer.conductor import (AWAY_LINE_WORDS_PER_S, gives_evidence, HOLD_BREAKERS, ORDER_SPACING_S, SET_ASIDE_ORDERS, TIMER_ORDERS, URGENT_ORDERS,
+from app.interviewer.conductor import (AWAY_LINE_WORDS_PER_S, answers, gives_evidence, HOLD_BREAKERS, ORDER_SPACING_S, SET_ASIDE_ORDERS, TIMER_ORDERS, URGENT_ORDERS,
                                        WARNING_KINDS, Conductor, Order, Rules, is_violation_line)
-from app.interviewer.digest import digest_for_utterance, digest_idle
+from app.interviewer.digest import ANSWERS_SHOWN, answer_pairs, digest_for_utterance, digest_idle, keep_answers, render_answers
 from app.interviewer.director import Director, code_changed_meaningfully, turn_carries_content
 from app.interviewer.fillers import Fillers
 from app.interviewer.guard import LeakGuard, _stems
@@ -146,6 +146,10 @@ STT_DEAD_AFTER_S = 45.0
 PLAYOUT_WAIT_S = 8.0               # finish() waits this long for the voice to finish playing; a hung wait must never stop the round from being recorded
 APPEND_RETRY_S = 0.5               # a turn record that failed to store is tried once more after this long
 ENDPOINT_TRIES = 3                 # a failing endpointing change is tried this many times for one target, then left alone until the target changes
+# Parts whose answers are long spoken ones: they get the talk wait (RunDeps.endpointing_talk_s), not the short conversation wait. The quick parts
+# (greeting, small talk, framing, their questions, the wrap-up) are every other phase.
+TALK_WAIT_PHASES = frozenset({"candidate_intro", "deep_dive"})
+TALK_WAIT_KINDS = frozenset({"thread", "filler"})
 SMALL_CHECK_FAILURES = 2           # the director and the small model checks stop calling a failing provider after this many failures in a row
 SMALL_CHECK_BACKOFF_S = 45.0       # ...for this long (a billing or key failure: for the rest of the round)
 OWED_SILENT_RETRIES = 2            # a reply to an owed answer that said nothing is retried by the dead-air path this many times, then let go
@@ -299,6 +303,12 @@ class RunDeps:
     # the longer one applies. 0 for the problem wait turns the switch off (the session's own wait stays).
     endpointing_conversation_s: float = 0.5
     endpointing_problem_s: float = 1.5
+    # The wait for long spoken answers (a behavioural question, the deep dive, their introduction, a side thread): between the two. The problem wait
+    # there made every follow-up a beat late, and the short one answers a pause in the middle of a story. 0 = no middle value (the two above only).
+    endpointing_talk_s: float = 1.0
+    # How many of the candidate's earlier answers (question and answer pairs that have left the talker's history) its prompt carries: digest.py, the
+    # answers digest. 0 = none (the talker then knows older answers only through the director's summary, as before 2026-12-12).
+    answers_digest_max: int = ANSWERS_SHOWN
     # The least time between two director runs, by what woke them (director.default_gap). None = no gap: tests, simulations and scripts never sleep for real
     # seconds; the worker passes `default_gap` (03bc5a6f: ~55 runs in 13 min).
     director_gap: Callable[[set[str]], float] | None = None
@@ -327,6 +337,8 @@ class InterviewRun:
                                  fallback=deps.fallback_chat, pacing=deps.pacing, on_slow=self._on_slow,
                                  fillers=Fillers(random.Random(f"fillers:{seed_of(deps.blueprint)}"), habits_of(deps.blueprint)))
         self.talker.held_ask = lambda text: self.conductor.held_ask(text)       # a question asked as often as it may be on this problem is held (rule question_loop)
+        self.talker.is_answer = answers           # the questions they answered no longer count toward a loop (said.py)
+        self.talker.said.for_round(self.conductor.round_type)
         self._bind_lines()
         self._stale_rerun_for: int | None = None        # the position whose stale brief was already re-asked for (live round 781a1f0a)
         self.director = Director(deps.director_chat, self._director_messages, self._on_brief, self._on_director_failure,
@@ -342,6 +354,8 @@ class InterviewRun:
         self.transcript: list[dict[str, Any]] = []
         self.seq = 0
         self.summary = ""
+        self.answers: list[dict[str, str]] = []    # what they answered to questions that have left the talker's history (digest.answer_pairs); checkpointed
+        self._answers_open = ""                    # a question that left the history while its answer had not come yet
         self.brief: dict[str, Any] | None = None
         self.brief_for: int | None = None       # the conductor position the brief was written for; it is shown only there
         self.ask: dict[str, Any] | None = None
@@ -482,7 +496,9 @@ class InterviewRun:
         if saved and saved.get("checkpoint"):
             self.conductor = Conductor.restore(self.d.blueprint, self.round_seconds, saved["checkpoint"], self.d.rules,
                                                self.d.clock, self.skills)
-            self.history = list(saved.get("history") or [])[-MAX_HISTORY:]
+            self.answers, self._answers_open = keep_answers(saved.get("answers") or [], []), str(saved.get("answers_open") or "")
+            self.history = list(saved.get("history") or [])
+            self._keep_history(MAX_HISTORY)               # what the restart drops from the history joins the answers digest first
             self.talker.said.seed(m["content"] for m in self.history if m["role"] == "assistant" and not m["content"].endswith("(interrupted)"))
             self._bind_lines()
             self.talker.seed_openers([m["content"] for m in self.history if m["role"] == "assistant"])
@@ -1305,7 +1321,7 @@ class InterviewRun:
             return
         self._cut_before_audio = False
         self.history.append({"role": "assistant", "content": text.strip() + (" (interrupted)" if interrupted else "")})
-        self.history = self.history[-MAX_HISTORY * 2:]
+        self._keep_history(MAX_HISTORY * 2)
         if _norm(text.strip()) not in self._addressed_remarks():
             # The answer window counts from what they HEARD: a question opens it, any other line closes it (addressed.AddressedState.answer_window).
             # The interviewer has spoken, so a question of theirs that was met with silence is no longer waiting on the quiet.
@@ -1617,12 +1633,13 @@ class InterviewRun:
             "orders": [{"kind": o.kind, "text": o.text} for o in orders],
             # A turn that keeps the problem sees neither the director's brief nor the hint ladder: both led the talker to give hint 1 inside a
             # refusal (live round 781a1f0a, turns 27-33).
-            "brief": self.brief if self.brief_for == self.conductor.position and not keeping else None, "brief_age": self.conductor.candidate_turns - getattr(self, "brief_turns", self.conductor.candidate_turns),
+            "brief": self.brief if self._brief_has_moves() and self.brief_for == self.conductor.position and not keeping else None, "brief_age": self.conductor.candidate_turns - getattr(self, "brief_turns", self.conductor.candidate_turns),
             "follow_ups": self.conductor.follow_ups.get(item.item_id, []),
             "ask": {"surface": self.ask_for_turn["surface"], "quote": self.ask_for_turn["quote"]} if self.ask_for_turn else None,
             "highlights": self._their_highlights(item),
             "code": self._code_view(code) if code else None,
             "board": self.d.workspace.board_summary, "summary": self.summary,
+            "answers": render_answers(self.answers, self.d.answers_digest_max),
             "on_screen": self._on_screen(item), "refused": refused, "activity": activity,
             "advance": dict(zip(("ok", "why"), self.conductor.can_advance())),
             "problem_left": any(i.kind == "slot" and i.status in ("pending", "active") for i in self.conductor.items),
@@ -2247,15 +2264,20 @@ class InterviewRun:
                 first.blocked = before.blocked + first.blocked
                 first.decision = first.decision or before.decision
                 shown = any(c["name"] == "show_problem" and c["result"].get("ok") for c in first.tool_calls)
+                asked_again = [b["match"] for b in first.blocked if b["rule"] == "repeat"]
                 if spoken == 0 and not (no_filler and not shown and reveal is None):
                     # Nothing the talker said could be spoken. Right after a problem goes up the only sensible line is the one that
                     # says it is there ("what do you think?" about nothing confused the candidate); otherwise a plain follow-up, or
                     # "Sure, go ahead." (or silence) when they have just said what they will do next.
                     line = (self.conductor.put_up_line(self.conductor.problem_number(), take=True) if shown
-                            else "Let me pull those up for you." if reveal is not None else self.talker.said.neutral(candidate_text or ""))
+                            else "Let me pull those up for you." if reveal is not None
+                            # (a question still open that both passes tried to ask again is said, not swapped for a neutral line: said.py `neutral`)
+                            else self.talker.said.neutral(candidate_text or "", open_asks=asked_again))
                     if line is not None:
                         spoken = 1
                         first.spoken.append(line)
+                        if line in asked_again:
+                            self.talker.said.add(line, str(turn))          # the second ask of it: a third finds two and is never said this way
                         yield line
             tail = self.talker.last
             if item.kind == "slot" and tail.spoken and not tail.interrupted and not self.finishing and hint_leadin_only(tail.spoken):
@@ -2748,7 +2770,7 @@ class InterviewRun:
         # The conductor's own away_cap / away_overstay entries carry milliseconds; the stored ledger is in seconds like the conduct ledger's.
         cp = {**cp, "proctor": [{**e, "at": epoch_seconds(e.get("at"))} for e in cp.get("proctor") or []]}
         await self.d.store.save_checkpoint(self.session_id, {
-            "checkpoint": cp, "history": self.history[-MAX_HISTORY * 2:], "summary": self.summary,
+            "checkpoint": cp, "history": self.history[-MAX_HISTORY * 2:], "summary": self.summary, "answers": self.answers, "answers_open": self._answers_open,
             "seq": self.seq, "cut_ins": self.cut_ins[-200:], "mirror": self.d.workspace.mirror_state(), "addressed": {**self.addressed.to_dict(), "problem_shown_ago": (self.d.clock() - self._problem_shown_at) if self._problem_shown_at is not None else None},
             "updated_at": _iso()})
 
@@ -2851,15 +2873,32 @@ class InterviewRun:
             return not self._specific_ask(self._addr_ctx)
         return self._addr_ctx.get("result") in ("reading_problem", "thinking_aloud")
 
+    def _endpointing_wait(self) -> float:
+        """The short endpointing wait for the part we are in, by what the candidate is doing there (audit 2026-12-12):
+        the problem wait only while they code or draw (a coding, LLD or system design problem: they think aloud and pause mid-sentence), the talk wait
+        for long spoken answers (a behavioural question, the deep dive, their introduction, a side thread, a filler question), and the conversation
+        wait for the quick parts (greeting, small talk, framing, their questions, the wrap-up). A talk wait of 0 keeps the old two-way rule: the
+        problem wait on every problem or question slot and the conversation wait elsewhere."""
+        item = self.conductor.current()
+        talk = self.d.endpointing_talk_s
+        if item.kind == "slot":
+            if talk <= 0 or layout_for(self.d.blueprint, item) == "work":
+                return self.d.endpointing_problem_s
+            return talk
+        if talk > 0 and (item.kind in TALK_WAIT_KINDS or item.phase in TALK_WAIT_PHASES):
+            return talk
+        return self.d.endpointing_conversation_s
+
     def _sync_endpointing(self) -> None:
-        """Hand the voice session the short endpointing wait for the part we are in: longer while a problem is current (they think aloud and pause
-        mid-sentence, and a reply started on such a pause is cut by their next word: 03bc5a6f turns 72, 74, 76, 112, 117, 123), the short one in
-        conversation. livekit-agents 1.8.7 changes it live (`AgentSession.update_options`, wrapped by the speaker); a speaker without it, or a
-        setting of 0 for the problem wait, leaves the session's own wait alone."""
+        """Hand the voice session the short endpointing wait for the part we are in (`_endpointing_wait`): longest while they work on a problem (they
+        think aloud and pause mid-sentence, and a reply started on such a pause is cut by their next word: 03bc5a6f turns 72, 74, 76, 112, 117, 123),
+        a middle one for long spoken answers, the short one in quick conversation. livekit-agents 1.8.7 changes it live
+        (`AgentSession.update_options`, wrapped by the speaker); a speaker without it, or a setting of 0 for the problem wait, leaves the session's
+        own wait alone."""
         setter = getattr(self.speaker, "set_endpointing_min_delay", None) if self.speaker is not None else None
         if setter is None or self.d.endpointing_problem_s <= 0:
             return
-        wait = self.d.endpointing_problem_s if self.conductor.current().kind == "slot" else self.d.endpointing_conversation_s
+        wait = self._endpointing_wait()
         if wait <= 0 or wait == self._endpointing_s:
             return
         if wait != self._endpoint_target:
@@ -3092,8 +3131,24 @@ class InterviewRun:
     def _talker_history(self) -> list[dict[str, Any]]:
         """The history the talker sees: everything kept, trimmed by whole blocks (HISTORY_DROP oldest at once, once past HISTORY_TRIM_AT)."""
         while len(self.history) > HISTORY_TRIM_AT:
-            self.history = self.history[HISTORY_DROP:]
+            self._keep_history(len(self.history) - HISTORY_DROP)
         return self.history
+
+    def _keep_history(self, keep: int) -> None:
+        """Keep the newest `keep` history messages. What the candidate answered in the dropped ones joins the answers digest (`self.answers`), so the
+        talker can still refer back to it: before, an answer older than the history reached it only through the director's summary. A question whose
+        answer is still in the history stays open (`_answers_open`) and is paired at the next trim. The fixed warning lines are not questions put to
+        the candidate, and neither an acknowledgement nor muttering is an answer; a plain "I don't know" is kept (it is what they answered)."""
+        drop = len(self.history) - max(0, keep)
+        if drop <= 0:
+            return
+        gone = [m for m in self.history[:drop] if not (m.get("role") == "assistant" and is_violation_line(str(m.get("content") or "")))]
+        self.history = self.history[drop:]
+        try:
+            pairs, self._answers_open = answer_pairs(gone, lambda said, ask: answers(said, ask) or says_dont_know(said), self._answers_open)
+            self.answers = keep_answers(self.answers, pairs)
+        except Exception:  # noqa: BLE001 - a digest is a convenience: it never costs the round a turn
+            logger.exception("could not fold dropped history into the answers digest")
 
     def _tools_hash(self) -> str | None:
         """A short hash of the tool names the talker's first request of this turn offers: the tool list is part of the request prefix, so a menu that
@@ -3186,6 +3241,10 @@ class InterviewRun:
             return False
         return maybe_conduct(words) or directed_abuse(words)
 
+    def _brief_has_moves(self) -> bool:
+        """A brief the talker may be shown: one that still has its goal. A late brief leaves only a tone behind (see `_on_brief`)."""
+        return bool(self.brief) and "goal" in self.brief
+
     async def _on_brief(self, brief: Brief, meta: dict[str, Any], saved: bool = False) -> None:
         if self.conductor.away_paused():
             # Paused: the brief and its evidence are stored at once (as an unpaused run would); applying it waits until they are back.
@@ -3196,9 +3255,10 @@ class InterviewRun:
             self._brief_waiting = (brief, meta)
             return
         self._small_check_result(True)
-        asked_at = meta.get("stamp")
-        lag = self.conductor.candidate_turns - asked_at if isinstance(asked_at, int) else 0     # their turns since this run was asked for
-        if lag >= STALE_BRIEF_TURNS:
+        built_at = meta.get("stamp")
+        lag = self.conductor.candidate_turns - built_at if isinstance(built_at, int) else 0     # their turns since this brief's request was built
+        late = lag >= STALE_BRIEF_TURNS
+        if late:
             # Written before they said all that (03bc5a6f seq 115-127: a 27 s brief). Applying it first, as before, still let a stale "struggling"
             # overwrite the signal and end a problem (audit 2026-12-10): nothing that changes the plan or the signals is applied; the brief is only recorded.
             dropped = ["goal", "next_move", "problem_signal"] + [f"plan_change:{c.get('op')}" for c in brief.model_dump().get("plan_changes") or []]
@@ -3209,8 +3269,15 @@ class InterviewRun:
                 self._lag_rerun_pending = False          # a fresh brief landed (one for a part the plan has left, itself stale, does not count: no loop)
         if brief.summary:
             self.summary = brief.summary
+        if late:
+            # A late brief's own goal and move are never shown, and neither are the older brief's: that one was written even earlier, so the talker
+            # would be steered by the oldest read of all. Before, the old goal stayed up with the new tone, and a late brief was installed whole when
+            # no brief existed yet (audit section 3, 2026-12-12). Only the tone is kept; the talker goes by its orders and the conversation until
+            # the fresh run lands.
+            self.brief = {"tone": brief.tone}
         if outcome["stale"]:
-            self.brief = {**(self.brief or {}), "tone": brief.tone}
+            if not late:
+                self.brief = {**(self.brief or {}), "tone": brief.tone}
             # A brief for a part the plan had already left applied nothing (live round 781a1f0a: a 27 s brief came back for a finished part
             # and no new one followed), so ask once more for the part now current. Once per position, so a slow director cannot loop.
             # Per-run state, not checkpointed: a restarted run briefs afresh anyway.
@@ -3219,22 +3286,19 @@ class InterviewRun:
             if not same_part and not self.finishing and self._stale_rerun_for != c.position:
                 self._stale_rerun_for = c.position
                 self.director.trigger({"stale"})
+        elif late:
+            # One fresh run is asked for, whether or not a brief was showing (a late first brief used to be installed instead and no run asked).
+            if not self._lag_rerun_pending and not self.finishing:
+                self._lag_rerun_pending = True          # one re-run per stale brief; a re-run that is itself stale never asks again (no loop)
+                self.director.trigger({"turns"})
         else:
-            if lag >= STALE_BRIEF_TURNS and self.brief is not None and self.brief_for == self.conductor.position:
-                # Written before they said all that: its move would send the talker back to what they have moved past (03bc5a6f seq 115-127, a 27 s
-                # brief). The newer read stands (nothing of this brief was applied: see the lag test above); one fresh run is asked for.
-                self.brief = {**self.brief, "tone": brief.tone}
-                if not self._lag_rerun_pending and not self.finishing:
-                    self._lag_rerun_pending = True          # one re-run per stale brief; a re-run that is itself stale never asks again (no loop)
-                    self.director.trigger({"turns"})
-            else:
-                self.brief = {"for_position": brief.for_position, "goal": brief.goal, "next_move": brief.next_move.model_dump(),
-                              "tone": brief.tone, "approach": brief.approach, "approach_viable": brief.approach_viable}
-                # A change the brief itself made (a swapped problem) moved the position: it was written for the part the talker is
-                # on now, so it is shown there.
-                self.brief_for = self.conductor.position
-                # How many of their turns it has seen: the count when its run was asked for (it ages as they speak, and a slow run is dated at once).
-                self.brief_turns = asked_at if isinstance(asked_at, int) else self.conductor.candidate_turns
+            self.brief = {"for_position": brief.for_position, "goal": brief.goal, "next_move": brief.next_move.model_dump(),
+                          "tone": brief.tone, "approach": brief.approach, "approach_viable": brief.approach_viable}
+            # A change the brief itself made (a swapped problem) moved the position: it was written for the part the talker is
+            # on now, so it is shown there.
+            self.brief_for = self.conductor.position
+            # How many of their turns it has seen: the count when its request was built (it ages as they speak, and a slow run is dated at once).
+            self.brief_turns = built_at if isinstance(built_at, int) else self.conductor.candidate_turns
         # The director may open a conduct incident the talker missed, never add a second one: a repeat is the
         # talker's to flag, so one remark can't be counted twice (once by the talker, once by the director).
         if brief.conduct.concern != "none" and not self.conductor.conduct and not self._director_conduct_is_rudeness(brief):

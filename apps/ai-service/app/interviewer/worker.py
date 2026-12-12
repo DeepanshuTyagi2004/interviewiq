@@ -318,6 +318,7 @@ async def entrypoint(ctx: JobContext) -> None:
                                    addressed_mode=settings.addressed_check, addressed=AddressedTuning.from_settings(settings),
                                    endpointing_conversation_s=settings.interviewer_endpointing_min_delay_seconds,
                                    endpointing_problem_s=settings.interviewer_endpointing_problem_delay_seconds,
+                                   endpointing_talk_s=settings.interviewer_endpointing_talk_delay_seconds, answers_digest_max=settings.interviewer_answers_digest_max,
                                    director_gap=default_gap))
         if settings.interviewer_warm_up and hasattr(talker, "warm_up"):
             warm = TalkerWarmUp(talker, run.prefix, TOOLS)

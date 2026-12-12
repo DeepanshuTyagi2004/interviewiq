@@ -3536,3 +3536,186 @@ def test_a_reply_before_the_offer_was_spoken_does_not_close_it_and_a_spoken_flag
     clock.advance(HINT_OFFER_SILENCE_S + 1)
     back2 = Conductor.restore(c.blueprint, 1800, c.checkpoint(), None, clock, ["Java"])
     assert not back2.hint_offer_open()
+
+
+# ---- the repeat counter reworked (audit section 3, 2026-12-12): a reply to an open question is an answer by default; a repeat is the SAME question again
+from app.interviewer.conductor import answers, asks_back, asks_for_approach  # noqa: E402
+
+OPEN_ASK = "What data structure would you use to look values up quickly?"
+YES_NO_ASK = "Would that still work when the array has negative numbers?"
+SHORT_ANSWERS = ("It's O(n log n)", "A hash map", "So what I'd do is sort it first", "Heap", "O(n)", "12", "n squared", "Two pointers from both ends",
+                 "Binary search on the answer", "Because the array is sorted", "5 and under 6.", "We can use recursion on this, right?", "A hash map. Is that okay?",
+                 "How I see it, we need a stack", "single pass over the array", "I'm not sure, but I think we retry from the device")
+HINGLISH_ANSWERS = ("Haan, hash map use karenge", "Hash map lagega isme", "Sorting karke two pointer")
+ACKNOWLEDGEMENTS = ("Okay", "Hmm", "hmm let me think about it", "Right, got it", "Okay so", "Um, so, like", "Let me think", "One second", "Yeah okay got it thanks")
+HINGLISH_ACKS = ("Theek hai", "Achha", "Ek minute", "Haan ji")
+DONT_KNOWS = ("I don't know", "No idea", "Not sure", "I give up", "I'm stuck", "Can we skip this one?", "Pass", "Pata nahi", "Nahi pata yaar", "Samajh nahi aaya")
+QUESTIONS_BACK = ("What do you mean?", "Can you repeat that?", "Sorry, what was the question?", "can I use extra space for this",
+                  "Theek hai, toh kya batana hai ismein?", "Isko chahiye kya? Three four kya hai?")
+MUTTERING = ("Aur woh bhi likhna padega include wagairah", "I", "")
+
+
+def test_answers_table_short_correct_answers_count_and_acknowledgements_dont_knows_and_questions_back_do_not():
+    for text in (*SHORT_ANSWERS, *HINGLISH_ANSWERS):
+        assert answers(text, OPEN_ASK) is True, text
+    for text in (*ACKNOWLEDGEMENTS, *HINGLISH_ACKS, *DONT_KNOWS, *QUESTIONS_BACK, *MUTTERING):
+        assert answers(text, OPEN_ASK) is False, text
+
+
+def test_a_yes_or_no_answers_a_yes_no_question_and_nothing_else():
+    for text in ("Yes", "Yeah", "No", "Nope", "Haan ji", "Um, yes"):
+        assert answers(text, YES_NO_ASK) is True and answers(text, OPEN_ASK) is False, text
+    assert answers("I think so", YES_NO_ASK) is True
+    for text in ("Okay", "Hmm", "Right", "Let me think", "Theek hai"):
+        assert answers(text, YES_NO_ASK) is False, text
+
+
+def test_asks_back_and_the_approach_ask_tables():
+    for text, expected in (("What do you mean?", True), ("So what is the expected output", True), ("How do I handle duplicates", True),
+                           ("So what I'd do is sort it first", False), ("What we need is a running maximum", False), ("How I see it, we need a stack", False),
+                           ("We can use recursion on this, right?", False), ("A hash map. Is that okay?", False), ("Is that okay? Should I start?", True)):
+        assert asks_back(text) is expected, text
+    for text, expected in (("Walk me through your approach before you write any code, please. What is your plan?", True), ("What do you have in mind?", True),
+                           ("Before any code, say out loud how you would solve it. What is the idea?", True), ("How would you approach that?", True),
+                           ("What's the time complexity of that?", False), ("How would you handle duplicates?", False), ("What does one call return to you?", False),
+                           ("Which entry tells you task 0 is back on the CPU?", False), ("Why is the greedy choice unsafe here?", False)):
+        assert asks_for_approach(text) is expected, text
+
+
+def test_with_no_question_open_a_short_utterance_is_not_evidence_but_a_reply_to_an_open_question_is():
+    c, _ = make()
+    to_core(c)
+    c.on_candidate_turn(text="A hash map")                                         # nobody asked: a stray phrase while thinking
+    assert c.evidence_rev == 0 and c.open_ask() == ""
+    c.note_interviewer_line(OPEN_ASK, turn=1)
+    assert c.open_ask() == OPEN_ASK
+    c.on_candidate_turn(text="A hash map")
+    assert c.evidence_rev == 1 and c.open_ask() == ""                              # answered: the question is no longer open
+    c.on_candidate_turn(text="O(n)")                                               # no question open again: back to the six-word floor
+    assert c.evidence_rev == 1
+
+
+def test_a_short_correct_answer_is_an_answer_so_the_next_question_is_never_a_repeat():
+    """Before 2026-12-12 "It's O(n log n)" (under six words) answered nothing, and the next question, whatever it asked, ordered the build-on."""
+    for answer in SHORT_ANSWERS[:6]:
+        c, _ = make()
+        to_core(c)
+        c.note_interviewer_line("What is the time complexity of that approach?", turn=1)
+        c.on_candidate_turn(text=answer)
+        c.note_interviewer_line("And how much extra space does it need?", turn=2)
+        assert c.ask_streak == 1 and c.asks_unanswered == 1 and _drop_orders(c) == [], answer
+        c.on_candidate_turn(text="O(n)")
+        c.note_interviewer_line("What is the time complexity of that approach?", turn=3)      # the same wording again after two answers: a fresh ask
+        assert c.ask_streak == 1 and _drop_orders(c) == [] and c.held_ask("What is the time complexity of that approach?") == "", answer
+
+
+def test_a_different_question_after_a_thin_reply_is_not_a_repeat_but_it_counts_toward_the_hint_offer():
+    c, _ = make()
+    to_core(c)
+    c.note_interviewer_line("How would you find the two numbers without checking every pair?", turn=1)
+    c.on_candidate_turn(text="Hmm")
+    c.note_interviewer_line("What could you store as you scan, so a lookup is quick?", turn=2)   # a simpler, different question: what a good interviewer does
+    assert c.ask_streak == 1 and _drop_orders(c) == []
+    assert c.asks_unanswered == 2                                                   # two asks in a row with no answer: stuck, for the hint offer
+    c.on_candidate_turn(text="I don't know")
+    c.note_interviewer_line("What could you store as you go, so that a lookup is quick?", turn=3)   # the SAME question again, unanswered: now it is a repeat
+    assert c.ask_streak == 2 and len(_drop_orders(c)) == 1 and _drop_orders(c)[0].text == BUILD_ON_ORDER
+
+
+def test_the_same_question_again_is_a_repeat_only_while_nothing_answered_it():
+    for reply, streak in (("Okay", 2), ("I don't know", 2), ("What do you mean?", 2), ("Theek hai", 2), ("Pata nahi", 2),
+                          ("A hash map", 1), ("It's O(n log n)", 1), ("Haan, hash map use karenge", 1)):
+        c, _ = make()
+        to_core(c)
+        c.note_interviewer_line(Q1, turn=1)
+        c.on_candidate_turn(text=reply)
+        c.note_interviewer_line(Q2, turn=2)
+        assert c.ask_streak == streak, reply
+
+
+def test_a_question_asked_twice_orders_the_build_on_once_and_not_again_with_every_later_question():
+    """Before 2026-12-12 a record at its limit re-issued the order at every later question of the problem until a tool move."""
+    c, _ = make()
+    to_core(c)
+    c.note_interviewer_line(Q1, turn=1)
+    c.on_candidate_turn(text=OTHER_EVIDENCE[0])
+    c.note_interviewer_line(Q2, turn=2)
+    assert len(_drop_orders(c)) == 1
+    c.consume(_drop_orders(c))                                                      # the turn that built on what they said
+    c.note_interviewer_line("Okay, and how does that window move?", turn=3)          # no answer since the second ask: the record stands, the order does not come back
+    assert _drop_orders(c) == [] and c.held_ask(Q3) == last_question(Q2)            # and a third ask of it is still held (invariant 17)
+    c.note_interviewer_line("What do you add and remove as it moves?", turn=4)
+    assert _drop_orders(c) == []
+
+
+def test_a_question_is_done_once_the_interviewer_has_gone_on_after_an_answer():
+    c, _ = make()
+    to_core(c)
+    c.note_interviewer_line(Q1, turn=1)
+    c.on_candidate_turn(text=OTHER_EVIDENCE[0])
+    c.note_interviewer_line(Q2, turn=2)
+    c.consume(_drop_orders(c))
+    assert c.held_ask(Q3) != ""
+    c.on_candidate_turn(text="The best total")                                      # a short answer (no five-letter stem of the question in it)
+    c.note_interviewer_line("And what is the base case of it?", turn=3)              # a different question after an answer: the earlier one is done
+    assert c.held_ask(Q3) == "" and _drop_orders(c) == []
+    c.on_candidate_turn(text="When no parcels are left")
+    c.note_interviewer_line(Q3, turn=4)                                             # asked again much later: a fresh ask, counted from one
+    assert _drop_orders(c) == [] and c.held_ask(Q1) == ""
+
+
+def test_two_questions_alternated_with_no_answer_keep_their_counts():
+    c, _ = make()
+    to_core(c)
+    other = "Which of the two ends would you take first, and why that one?"
+    c.note_interviewer_line(Q1, turn=1)
+    c.on_candidate_turn(text="Hmm")
+    c.note_interviewer_line(other, turn=2)
+    c.on_candidate_turn(text="Okay")
+    c.note_interviewer_line(Q2, turn=3)                                             # back to the first, never answered: its second ask
+    assert c.held_ask(Q3) == last_question(Q2) and len(_drop_orders(c)) == 1
+
+
+def test_the_hint_offer_reads_unanswered_asks_whatever_they_asked():
+    """Invariant 36 after the rework: two different questions that both got nothing are a stuck candidate (offer a hint), not a repeated question."""
+    c, clock = _fifteen_minute_problem()
+    c.current().turns = 3
+    clock.advance(560)
+    c.note_interviewer_line("How would you find the two numbers without checking every pair?", turn=1)
+    c.on_candidate_turn(text="Hmm")
+    c.note_interviewer_line("What could you store as you scan, so a lookup is quick?", turn=2)
+    c.on_candidate_turn(text="Not sure")
+    clock.advance(30)
+    assert _drop_orders(c) == []
+    out = [o for o in c.tick() if o.kind == "hint_request"]
+    assert len(out) == 1 and out[0].about == "offer"
+    d, dclock = _fifteen_minute_problem()                                           # the same two questions, each answered in a few words: no offer
+    d.current().turns = 3
+    dclock.advance(560)
+    d.note_interviewer_line("How would you find the two numbers without checking every pair?", turn=1)
+    d.on_candidate_turn(text="A hash map")
+    d.note_interviewer_line("What would you store in it?", turn=2)
+    d.on_candidate_turn(text="The complements")
+    dclock.advance(30)
+    assert not [o for o in d.tick() if o.kind == "hint_request"]
+
+
+def test_the_new_ask_state_survives_a_restore_and_an_older_checkpoint_restores_without_it():
+    c, clock = make()
+    to_core(c)
+    c.note_interviewer_line(Q1, turn=1)
+    c.on_candidate_turn(text="Hmm")
+    c.note_interviewer_line(Q2, turn=2)
+    saved = c.checkpoint()
+    back = Conductor.restore(c.blueprint, 3600, saved, None, clock, ["Java"])
+    assert back.asks_unanswered == 2 == back.ask_streak and back.ask_record == c.ask_record
+    assert back.ask_record["core-1"][0]["ordered"] is True and back.held_ask(Q3) == last_question(Q2)
+    back.consume(_drop_orders(back))
+    back.note_interviewer_line("Okay, and how does that window move?", turn=3)
+    assert _drop_orders(back) == []                                                 # "ordered" came back: not ordered a second time
+    old = {k: v for k, v in saved.items() if k != "asks_unanswered"}
+    old["ask_record"] = {k: [{"ask": r["ask"], "intent": r["intent"], "asks": r["asks"]} for r in v] for k, v in saved["ask_record"].items()}
+    older = Conductor.restore(c.blueprint, 3600, old, None, clock, ["Java"])
+    assert older.asks_unanswered == older.ask_streak == 2 and older.held_ask(Q3) == last_question(Q2)
+    older.note_interviewer_line("Which end would you take first, and why?", turn=3)   # no "rev" in the old record: it reads as answered, so a new question clears it
+    assert older.held_ask(Q3) == ""
