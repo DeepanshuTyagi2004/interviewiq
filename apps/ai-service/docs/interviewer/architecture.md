@@ -96,7 +96,7 @@ The director never speaks. Its plan changes pass the same gates as the talker's 
 | What the interviewer says | talker model, screened by code | `TalkerTurn.run`, `TalkerTurn._screen`, `LeakGuard.check_sentence` |
 | Which tools the model may call | code | `ToolExecutor.allowed` |
 | Whether a tool call is applied | code | `ToolExecutor.execute` and its handlers |
-| Whether an ask repeats one already made | code, per goal on a problem; per question in the problem's record | `Conductor._count_ask` (`gives_evidence`, `evidence_rev`), `Conductor.repeat_limit`, `Conductor.ask_record` / `held_ask` (talker rule `question_loop`) |
+| Whether an ask repeats one already made | code, per goal on a problem; per question in the problem's record | `Conductor._count_ask`, `_same_ask` (`answers`, `gives_evidence`, `evidence_rev`), `Conductor.repeat_limit`, `Conductor.ask_record` / `held_ask` (talker rule `question_loop`) |
 | Offering a hint | code (the offer), the candidate (the yes) | `Conductor.maybe_offer_hint`, `accepts_hint_offer` |
 | Leaving a problem | code | `Conductor.may_leave_problem` |
 | How a problem is going (`strong`, `adequate`, `struggling`) | director model | `Brief.problem_signal` -> `Conductor.signals` |
@@ -148,7 +148,7 @@ All on `Conductor` unless noted. `Conductor.checkpoint()` lists what survives a 
 | Orders | `orders` (`Order`: `kind`, `text`, `line`, `about`, `consumed`...) | What the talker must act on. `URGENT_ORDERS` are said at once; the rest wait for a pause. |
 | Signals | `signals` | The director's latest read per problem. |
 | Hints | `Item.hint_step`, `record_hint`, `offered_hints`, `hint_offer` | The ladder position, the steps offered, and the open offer (its time saved as an age). |
-| Asks | `_ask_log`, `ask_record`, `ask_streak`, `last_ask`, `ask_item`, `ask_intent`, `evidence_rev`, `ask_rev`, `ask_cand` | Repeat counting per goal; `ask_record` holds each problem's asked questions (at most 8) and their ask turns. `repeat_limit()` is 2 on a problem, 3 elsewhere. `_ask_log` is per process. |
+| Asks | `_ask_log`, `ask_record`, `ask_streak`, `asks_unanswered`, `last_ask`, `ask_item`, `ask_intent`, `evidence_rev`, `ask_rev`, `ask_cand` | Repeat counting per goal; `ask_record` holds each problem's asked questions (at most 8) and their ask turns. `repeat_limit()` is 2 on a problem, 3 elsewhere. `_ask_log` is per process. |
 | Owed answer | `reply_owed`, `owed_text` | Restored into the run's `unanswered` after a restart. |
 | Change asks | `change_requests`, `refusals`, `changes_round`, `gave_up_items`, `refusal_points`, `refusal_sentences` | Problem-change limits. |
 | Promises | `promises`, `promise_asks`, `promise_done` | What the outline promised. |

@@ -96,7 +96,7 @@ Changing these is a code change with tests. Those marked *product* are owner dec
 | `REPEAT_LIMIT_PROBLEM`, `REPEAT_LIMIT_TALK` | 2, 3 | `conductor.py` |
 | `LINE_READING_S`, `LINE_OWED_MAX_S` | 15 s, 30 s | `conductor.py` |
 | `PROCESS_AGAIN_WINDOW_S` | 300 s | `conductor.py` |
-| `WAIT_ORDER` threshold `WORKING_S`, `EVIDENCE_MIN_WORDS` | 6 s, 6 words | `conductor.py` |
+| `WAIT_ORDER` threshold `WORKING_S`, `EVIDENCE_MIN_WORDS` (words that are evidence with no question open; a reply to an open question has no floor), `GIVE_UP_WORDS` | 6 s, 6 words, 8 words | `conductor.py` |
 | `HINT_OFFER_QUIET_S`, `HINT_OFFER_OPEN_S`, `HINT_OFFER_SILENCE_S` | 8 s, 90 s, 20 s (from when the offer was spoken) | `conductor.py` |
 | `ANSWER_GRACE_S` | 10 s | `conductor.py` |
 | `Rules.silence_coding_s` (first check-in while coding) | 60 s (since commit 9647a8a; was 120) | `conductor.py` |

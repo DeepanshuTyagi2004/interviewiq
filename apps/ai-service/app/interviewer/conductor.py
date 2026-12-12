@@ -13,7 +13,7 @@ from typing import Any, Callable, Literal, Sequence
 from app.blueprint.vocabulary import family, is_culture_slot
 from app.rounds.compose import pack_for, rules_of
 from app.interviewer.addressed import is_hindi_self_talk
-from app.interviewer.closing import asks_about_a_property, is_acknowledgement, addresses_the_candidate, asks_for_other_example, asks_to_change_problem, asks_for_introduction, asks_planned, asks_planned_stems, gives_outline, matches_probe, outline_areas, pulls_back, says_dont_know
+from app.interviewer.closing import asks_about_a_property, asks_yes_no, is_acknowledgement, addresses_the_candidate, asks_for_other_example, asks_to_change_problem, asks_for_introduction, asks_planned, asks_planned_stems, gives_outline, matches_probe, outline_areas, pulls_back, says_dont_know
 from app.interviewer.lines import LINES, SCREEN_WARNING_KEYS, matches_any, pack_key, picker_for, realism_of
 from app.interviewer.plan import (MIN_TURNS, PROTECTED_PHASES, Item, bridge_for, build_items, deep_dive_questions, mentions,
                                   min_exchanges_before_coding, opening_hint, part_nouns, problem_intro, problem_put_up, problem_swap_put_up,
@@ -117,23 +117,80 @@ PROCESS_ANSWER_ORDER = ("The candidate asked you how this interview works or how
                         "afterwards. Never state a length, a score, a pass mark or a topic, and never hand them the solution. Do not call reveal for this: they did "
                         "not ask for the problem's constraints. Then bring them back to the problem in a few words.")
 # ---- Asks per goal, not per wording (audit 2026-12-10, 03bc5a6f turns 78-91: every interviewer turn ended with a new wording of the same demand, "tell me your
-# approach before code" for ~5 minutes). On a problem the streak counts asks since the candidate last gave NEW EVIDENCE (substantive words that are not a question,
-# an acknowledgement, a "don't know" or Hindi muttering; or any change in their code), whatever the wording. These are heuristics: a miss only means an extra
-# build-on order, which is harmless to a candidate who is answering.
-EVIDENCE_MIN_WORDS = 6
+# approach before code" for ~5 minutes). On a problem the streak counts asks of ONE THING since the candidate last gave NEW EVIDENCE (an answer, or any change in
+# their code). Reworked 2026-12-12 (audit section 3): a reply to the interviewer's open question is an answer BY DEFAULT, short ones included ("It's O(n log n)",
+# "A hash map", "So what I'd do is..."); only an acknowledgement, a "don't know" or give-up, a question back, filler and Hindi muttering are not. And a repeat is
+# counted only when the new question asks what the previous one asked (`Conductor._same_ask`), never for a different question after a thin reply. These are
+# heuristics: a miss means one build-on order more or less, never a blocked answer.
+EVIDENCE_MIN_WORDS = 6        # with no question of the interviewer's open, the candidate's words are evidence from this many words (thinking aloud, not a stray word)
 WORKING_S = 6.0               # a candidate who typed or spoke this recently is working: a third question would talk over them
 WAIT_ORDER = ("DRAFT. You have asked this twice and they have not answered or written anything new, and they are working right now. Do NOT ask a third "
               "question, in any wording. Either say nothing (reply <silent>) or give one short acknowledgement of a few words, and let them work.")
 _QUESTION_START = re.compile(r"^\W*(?:(?:so|and|okay|ok|um+|uh+|well)\b[,\s]*)*(?:what|how|why|does|do|is|are|can|could|should|will|would|which|where|when|am|may)\b", re.I)
+# "So what I'd do is sort it first", "How I see it, ...": a question word straight before "I" or "we" opens a statement, not a question.
+_CLEFT_START = re.compile(r"^\W*(?:(?:so|and|okay|ok|um+|uh+|well)\b[,\s]*)*(?:what|how|where|why|when)\s+(?:i|we)(?:'d|'ll|'m|'ve|'re|\u2019d|\u2019ll|\u2019m|\u2019ve|\u2019re)?\b", re.I)
+# A tag on the end of a statement ("We can use recursion on this, right?") does not make it a question back.
+_TAG_QUESTION = re.compile(r"[,\s]+(?:right|no|correct|yeah|yes|okay|ok|isn'?t it|is it|na|hai na)\s*\?\s*$", re.I)
+# Words that carry nothing by themselves, English and romanised Hindi: what is left of a reply after them is its substance.
+_REPLY_FILLER = re.compile(
+    r"\b(?:um+|uh+|er+|ah+|oh+|hmm+|mm+|mhm|uh[- ]?huh|so|and|then|well|like|okay|ok|k|alright|all right|right|sure|fine|cool|yeah|yes|yep|yup|no|nope|nah|actually|"
+    r"basically|i mean|you know|got it|i see|understood|makes sense|thanks|thank you|sorry|please|sir|ma'?am|wait|hold on|"
+    r"let me (?:think|see|check|read|look)(?: (?:about|at|through) (?:it|this|that))?|let'?s see|i'?m thinking|"
+    r"(?:one|just a|give me a|ek) (?:sec|second|minute|min|moment)|"
+    r"theek hai|thik hai|theek|thik|haan ji|haan|han|ji|ac+h+a+|sahi hai|sahi|bas|ruko|ek minute)\b", re.I)
+_YES_NO_REPLY = re.compile(r"^\W*(?:(?:um+|uh+|hmm+|so|well|okay|ok)\b[,\s]*)*(?:yes|yeah|yep|yup|no|nope|nah|haan|nahi|nahin|correct|true|false|i (?:don'?t )?think so)\b", re.I)
+# A give-up said in a few words ("I give up", "I'm stuck", "skip this one", "pata nahi"): never an answer. Only in a short reply: "one pass over the array" is one.
+GIVE_UP_WORDS = 8
+_GIVES_UP = re.compile(
+    r"\b(?:i )?give up\b|\bno clue\b|\bi(?:'m| am) (?:stuck|lost|blank|clueless)\b|\b(?:can(?:'?t|not)|couldn'?t) (?:think|figure|solve|do (?:it|this|that)|answer|recall|remember)\b|"
+    r"\bnothing comes to mind\b|\b(?:skip|leave) (?:this|it|that)\b|^\W*(?:i(?:'ll| will)? )?pass\W*$|\b(?:can|could|shall|should) we (?:move on|skip)\b|\blet'?s (?:move on|skip)\b|"
+    r"\b(?:pata|maloom|malum|samajh|yaad|idea) (?:hi )?(?:nahi|nahin|nhi)\b|\b(?:nahi|nahin|nhi) (?:pata|maloom|malum|aata|aati|ata|aa raha|samajh)\b", re.I)
+# The interviewer asks for the approach or plan on a problem, in whatever words ("what is your plan?", "what do you have in mind?", "how would you solve it?"):
+# one demand (03bc5a6f turns 78-91), so two of these with no answer between are a repeat even when they share no word.
+_APPROACH_ASK = re.compile(
+    r"\b(?:your|the|an?|rough) (?:approach|plan|idea|strategy|thinking|thought process|line of attack)\b|\bwhat do you have in mind\b|\bwhat are you thinking\b|"
+    r"\bwhere would you (?:start|begin)\b|\bhow (?:(?:would|will|do|can|could|might|are) )?you(?:'d| would| will| are)? (?:going to |plan to |want to )?(?:solve|approach|tackle|go about|attack|start on)\b",
+    re.I)
+
+
+def _substance(text: str) -> bool:
+    """Something is left of the reply once the filler is out: two words, or one of two letters or more or a number ("Heap", "12", "O(n)")."""
+    left = re.findall(r"[A-Za-z0-9']+", _REPLY_FILLER.sub(" ", text or ""))
+    return len(left) >= 2 or (len(left) == 1 and (len(left[0]) >= 2 or left[0].isdigit()))
+
+
+def asks_back(text: str) -> bool:
+    """The reply is only a question (or questions) back: nothing in it states anything. A statement with a tag ("..., right?") or one opening "So what I'd do is"
+    is not, and neither is an answer followed by a question ("A hash map. Is that okay?")."""
+    t = _TAG_QUESTION.sub(".", (text or "").strip())
+    statements = [x for x in re.split(r"(?<=[.?!])\s+", t) if x and not x.rstrip("\"')\u201d ").endswith("?")
+                  and not (_QUESTION_START.match(x) and not _CLEFT_START.match(x))]
+    return not any(_substance(x) for x in statements)
+
+
+def answers(text: str, ask: str = "") -> bool:
+    """The candidate's reply to the interviewer's open question `ask` is an answer. It is by default, however short ("It's O(n log n)", "A hash map"); it is not when
+    it is only an acknowledgement or filler ("okay", "hmm, let me think", "theek hai": but a yes or no answers a yes/no question), a "don't know" or a give-up,
+    a question back, or romanised-Hindi muttering that does not use the question's words (`addressed.is_hindi_self_talk`). Words only: code counts separately."""
+    t = (text or "").strip()
+    if not t:
+        return False
+    if is_acknowledgement(t) or not _substance(t):
+        return bool(ask) and asks_yes_no(ask) and bool(_YES_NO_REPLY.match(t))
+    if says_dont_know(t) or (len(t.split()) <= GIVE_UP_WORDS and _GIVES_UP.search(t)) or is_hindi_self_talk(t, last_line=ask or ""):
+        return False
+    return not asks_back(t)
 
 
 def gives_evidence(text: str) -> bool:
-    """The candidate's words move the problem on: at least EVIDENCE_MIN_WORDS words that are not a question, an acknowledgement, a "don't know" or romanised-Hindi
-    muttering (`addressed.is_hindi_self_talk`). Words only; their code is counted separately (`Conductor.on_code_change`)."""
-    t = (text or "").strip()
-    if len(re.findall(r"[A-Za-z']+", t)) < EVIDENCE_MIN_WORDS or is_acknowledgement(t) or says_dont_know(t) or is_hindi_self_talk(t):
-        return False
-    return not (t.rstrip().endswith("?") or _QUESTION_START.match(t))
+    """With no question of the interviewer's open, the candidate's words move the problem on: at least EVIDENCE_MIN_WORDS words that would be an answer (`answers`:
+    no question, acknowledgement, "don't know" or Hindi muttering). A reply to an open question is judged by `answers` alone, short ones included."""
+    return len(re.findall(r"[A-Za-z']+", (text or "").strip())) >= EVIDENCE_MIN_WORDS and answers(text)
+
+
+def asks_for_approach(text: str) -> bool:
+    """The interviewer's turn asks for the candidate's approach or plan (`_APPROACH_ASK`)."""
+    return bool(_APPROACH_ASK.search(text or ""))
 
 
 # ---- The candidate's questions beyond how the interview works (audit 2026-12-10: "are duplicates possible?", "can nums be empty?", "what is the maximum length of
@@ -475,17 +532,20 @@ class Conductor:
         self.candidate_speaking = False
         self.agent_speaking = False
         self._ask_log: list[dict[str, Any]] = []   # the asks counted since the last reset (turn, part, question), so an unplayed one can be taken back
-        # The questions asked on each PROBLEM, whatever the candidate said in between: item -> [{"ask", "intent", "asks": [turn, ...]}]. The count of a question is
-        # NOT reset by evidence about something else (03bc5a6f seq 115-127: "what does one call return" four times while the candidate moved on to a sliding window);
-        # only evidence that addresses that question resets it (`_evidence_addresses`), a tool move clears the problem's record (`reset_asks`).
+        # The questions asked on each PROBLEM: item -> [{"ask", "intent", "asks": [turn, ...], "rev", "ordered"}]. The count of a question is NOT reset by a reply
+        # about something else while the interviewer keeps asking it (03bc5a6f seq 115-127: "what does one call return" four times while the candidate moved on to a
+        # sliding window). It starts again when their words address it (`_evidence_addresses`), when the interviewer has gone on to a different question after an
+        # answer (`_record_ask`: "rev" is `evidence_rev` at the question's last ask), and on a tool move (`reset_asks`). "ordered": its build-on order was issued,
+        # so it is not issued again for the same two asks (the third ask stays held by `held_ask`).
         self.ask_record: dict[str, list[dict[str, Any]]] = {}
-        self.ask_streak = 0       # consecutive interviewer questions on one part that asked the same thing
+        self.ask_streak = 0       # consecutive interviewer questions on one part that asked the same thing (on a problem: with no answer or new code in between)
+        self.asks_unanswered = 0  # consecutive interviewer questions on one problem, the same or not, that got no answer and no new code: the hint offer's count
         self.last_ask = ""        # the interviewer's last question while it stays unanswered (the part and tool moves clear it)
         self.ask_item = ""        # the part that question was asked in
         self.ask_intent = ""      # what that question was after, when it is one of the plan's own asks: "intro" or "probe-N"
         self.reply_owed = False   # the candidate spoke and the interviewer has not answered yet (set by the run)
         self.owed_text = ""       # what they said last (set with every candidate turn): the run's own `unanswered` comes back from it after a restore
-        # New evidence (see `gives_evidence`): `evidence_rev` counts the candidate's substantive words and code changes on a problem; each counted ask keeps the value it
+        # New evidence (see `answers`, `gives_evidence`): `evidence_rev` counts the candidate's answers and code changes on a problem; each counted ask keeps the value it
         # was made at (`ask_rev`) and the candidate-turn count (`ask_cand`), so the streak resets only when something new arrived in between.
         self.evidence_rev = 0
         self.ask_rev = 0
@@ -1248,7 +1308,7 @@ class Conductor:
         self.owed_text = text
         self.note_answer(text)
         self._answer_hint_offer(text)
-        if self.current().kind == "slot" and gives_evidence(text):
+        if self.current().kind == "slot" and self._is_evidence(text):
             self.evidence_rev += 1
             self._drop_hint_offer_order("they answered")
             self._evidence_addresses(text)
@@ -1263,9 +1323,21 @@ class Conductor:
             self.triggers.add("turns")
         return stale
 
+    def open_ask(self) -> str:
+        """The interviewer's last question on the current problem while nothing has answered it yet (no answer, no new code since): "" when none is open."""
+        item = self.current()
+        return self.last_ask if item.kind == "slot" and self.ask_item == item.item_id and self.evidence_rev == self.ask_rev else ""
+
+    def _is_evidence(self, text: str) -> bool:
+        """Their words are new evidence on the problem: an answer to the open question (`answers`: a short one counts), or, with no question open, enough words
+        that state something (`gives_evidence`)."""
+        ask = self.open_ask()
+        return answers(text, ask) if ask else gives_evidence(text)
+
     def reset_asks(self) -> None:
         """A tool move (or a new part) is progress: the count of repeated questions starts again."""
         self.ask_streak, self.last_ask, self.ask_item, self.ask_intent = 0, "", "", ""
+        self.asks_unanswered = 0
         self._ask_log = []
         self.ask_record.pop(self.current().item_id, None)
 
@@ -1276,6 +1348,7 @@ class Conductor:
         for rec in self.ask_record.get(self.current().item_id, []):
             if rec["asks"] and stems & echo_stems(rec["ask"]):
                 rec["asks"] = []
+                rec.pop("ordered", None)
 
     def note_interviewer_line(self, text: str, turn: int | None = None) -> None:
         """What the interviewer just said. A question that asks again what an earlier one on the same part asked is a repeat, even
@@ -1290,7 +1363,8 @@ class Conductor:
             return
         item_id = self.current().item_id
         probes = [str(p.get("prompt") or "") for p in (self.blueprint.get("personalization") or {}).get("resume_probes") or []]
-        entry = {"turn": turn, "item": item_id, "ask": ask, "text": text, "intent": ask_intent(text, probes), "rev": self.evidence_rev, "cand": self.candidate_turns}
+        intent = ask_intent(text, probes) or ("approach" if self.current().kind == "slot" and asks_for_approach(text) else "")
+        entry = {"turn": turn, "item": item_id, "ask": ask, "text": text, "intent": intent, "rev": self.evidence_rev, "cand": self.candidate_turns}
         self._ask_log = [*getattr(self, "_ask_log", []), entry][-12:]
         self._count_ask(entry)
         self._record_ask(entry)
@@ -1305,12 +1379,19 @@ class Conductor:
         if idx is None or self.items[idx].kind != "slot":
             return                                            # a talking part has no evidence to reset by: it keeps the streak rule
         rec = self._matching_record(e["item"], e["ask"], e["text"], e["intent"])
+        for other in self.ask_record.get(e["item"], []):
+            # The interviewer has gone on to a different question and the earlier one got an answer (or new code) after its last ask: that question is done, and
+            # asking it again later is a fresh ask (audit section 3: a short correct answer never cleared it, so one question asked twice in a whole problem
+            # kept ordering the build-on). A question asked again and again with nothing else in between keeps its count, whatever they said.
+            if other is not rec and other["asks"] and other.get("rev", -1) != e.get("rev", 0):
+                other["asks"] = []
+                other.pop("ordered", None)
         if rec is None:
-            self.ask_record.setdefault(e["item"], []).append({"ask": e["ask"], "intent": e["intent"], "asks": [e["turn"]]})
+            self.ask_record.setdefault(e["item"], []).append({"ask": e["ask"], "intent": e["intent"], "asks": [e["turn"]], "rev": e.get("rev", 0)})
             del self.ask_record[e["item"]][:-8]
         else:
             rec["asks"].append(e["turn"])
-            rec["ask"], rec["intent"] = e["ask"], e["intent"]       # the latest wording: a drift of the question stays one question
+            rec["ask"], rec["intent"], rec["rev"] = e["ask"], e["intent"], e.get("rev", 0)       # the latest wording: a drift of the question stays one question
 
     def held_ask(self, text: str) -> str:
         """The question of this problem, already asked `repeat_limit()` times and not answered, that the interviewer's `text` ends on again ("" when it is not a repeat).
@@ -1326,19 +1407,32 @@ class Conductor:
     def _record_at_limit(self) -> bool:
         return any(len(r["asks"]) >= self.repeat_limit() for r in self.ask_record.get(self.current().item_id, []))
 
+    def _same_ask(self, e: dict[str, Any], on_problem: bool) -> bool:
+        """The ask `e` asks what the previous counted ask asked: the shared wording rule (`asks_again`), and on a problem also the same question restated or the
+        same demand for the approach in other words ("what is your plan?" / "what do you have in mind?")."""
+        if asks_again(e["ask"], e["text"], self.last_ask, e["intent"], self.ask_intent):
+            return True
+        return on_problem and bool(self.last_ask) and (restates(e["ask"], self.last_ask) or (e["intent"] == "approach" == self.ask_intent))
+
     def _count_ask(self, e: dict[str, Any]) -> None:
-        """One more ask on the part. On a problem the goal counts, not the wording (audit 2026-12-10, 03bc5a6f turns 78-91): new evidence since the last ask resets
-        the streak even when the wording is the same; with none, a candidate turn in between (a reply that answered nothing) makes the next ask the same demand
-        again however it is worded. With no candidate turn at all in between (a silence) the old wording rule decides. A talking part keeps the wording rule."""
+        """One more ask on the part. A repeat is an ask of what the PREVIOUS ask asked (`_same_ask`), and on a problem only when nothing answered in between: an answer
+        (`answers`, short ones included) or new code since the last ask makes even the same wording a fresh ask (`ask_streak`). A different question after a thin
+        reply is a different question, not a repeat (audit section 3; before 2026-12-12 any next question after a reply under six words counted). Separately,
+        `asks_unanswered` counts the asks on a problem in a row, the same or not, that got no answer and no new code: the hint offer reads that one (a candidate who
+        answers nothing to two different questions is stuck, and is offered a hint, not told off for a repeat). A talking part keeps the wording rule."""
         same_item = e["item"] == self.ask_item
         idx = self._find(e["item"])
-        if same_item and idx is not None and self.items[idx].kind == "slot":
-            evidence = e.get("rev", 0) != self.ask_rev
+        on_problem = idx is not None and self.items[idx].kind == "slot"
+        same = same_item and self._same_ask(e, on_problem)
+        if on_problem:
+            answered = e.get("rev", 0) != self.ask_rev
             replied = e.get("cand", 0) > self.ask_cand
-            again = not evidence and (replied or asks_again(e["ask"], e["text"], self.last_ask, e["intent"], self.ask_intent))
+            again = same and not answered
+            unanswered = same_item and not answered and (replied or same)
         else:
-            again = same_item and asks_again(e["ask"], e["text"], self.last_ask, e["intent"], self.ask_intent)
+            again = unanswered = same
         self.ask_streak = self.ask_streak + 1 if again else 1
+        self.asks_unanswered = self.asks_unanswered + 1 if unanswered else 1
         self.last_ask, self.ask_item, self.ask_intent = e["ask"], e["item"], e["intent"]
         self.ask_rev, self.ask_cand = e.get("rev", 0), e.get("cand", 0)
 
@@ -1347,8 +1441,13 @@ class Conductor:
         return REPEAT_LIMIT_PROBLEM if self.current().kind == "slot" else REPEAT_LIMIT_TALK
 
     def _maybe_drop_question(self) -> None:
-        if (self.ask_streak >= self.repeat_limit() or self._record_at_limit()) and not any(o.kind == "drop_question" for o in self.pending_orders()):
+        """The order that stops a repeated question. A record at its limit orders it ONCE ("ordered"): before 2026-12-12 it ordered it again with every later
+        question of the problem, whatever that question was, until a tool move. The third ask of that question stays held (`held_ask`) while the record stands."""
+        due = [r for r in self.ask_record.get(self.current().item_id, []) if len(r["asks"]) >= self.repeat_limit() and not r.get("ordered")]
+        if (self.ask_streak >= self.repeat_limit() or due) and not any(o.kind == "drop_question" for o in self.pending_orders()):
             self._order("drop_question", BUILD_ON_ORDER if self.current().kind == "slot" else DROP_QUESTION_ORDER, self.clock())
+            for r in due:
+                r["ordered"] = True
 
     def forget_ask(self, turn: int) -> None:
         """The candidate never heard this turn (never played, or cut off before its question): its ask does not count. The streak is
@@ -1359,8 +1458,11 @@ class Conductor:
         self._ask_log = [e for e in log if e["turn"] != turn]
         for recs in self.ask_record.values():
             for rec in recs:
-                rec["asks"] = [t for t in rec["asks"] if t != turn]
+                if turn in rec["asks"]:
+                    rec["asks"] = [t for t in rec["asks"] if t != turn]
+                    rec.pop("ordered", None)                  # its order (if any) is withdrawn below: the next heard ask at the limit orders it again
         self.ask_streak, self.last_ask, self.ask_item, self.ask_intent = 0, "", "", ""
+        self.asks_unanswered = 0
         self.ask_rev = self.ask_cand = 0
         for e in self._ask_log:
             self._count_ask(e)
@@ -1978,7 +2080,7 @@ class Conductor:
 
     def maybe_offer_hint(self, item: Item, now: float) -> Order | None:
         """The proactive hint (audit 2026-12-10, 03bc5a6f: confused for 7 minutes and no hint came). On a problem with a hint ladder, once the think floor has passed
-        and the interviewer's last two asks of one thing got no new evidence (no answer, no new code), the interviewer OFFERS the next ladder step, never forces it.
+        and the interviewer's last two asks in a row, the same or not, got no answer and no new code (`asks_unanswered`), the interviewer OFFERS the next ladder step, never forces it.
         Never before the floor, never while they type or speak or in the first seconds of a pause, once per ladder step, and not past the ladder's end. The offer
         stands in for the build-on order, which would only repeat the same ask."""
         if item.kind != "slot" or item.status != "active" or self.gave_up(item) or self.hints_for(item) != "ladder" or not self.had_think_time(item):
@@ -1986,7 +2088,7 @@ class Conductor:
         nxt = self.next_hint_step(item)
         if nxt is None or f"{item.item_id}:{nxt}" in self.offered_hints:
             return None
-        if self.ask_item != item.item_id or self.ask_streak < self.repeat_limit() or self.evidence_rev != self.ask_rev:
+        if self.ask_item != item.item_id or self.asks_unanswered < self.repeat_limit() or self.evidence_rev != self.ask_rev:
             return None
         if any(o.kind in ("hint_request", "move_on", "wrap_up_now") for o in self.pending_orders()):
             return None
@@ -2663,8 +2765,9 @@ class Conductor:
             "dropped": self.dropped, "move_on_not_before": self.move_on_not_before,
             "threads_opened": self.threads_opened, "flow_log": self.flow_log,
             "code_text": self.code_text,    # the editor is never cleared: a restart must still know what problem one left in it
-            "ask_record": {k: [{"ask": r["ask"], "intent": r["intent"], "asks": list(r["asks"])} for r in v] for k, v in self.ask_record.items()},
-            "ask_streak": self.ask_streak, "last_ask": self.last_ask, "ask_item": self.ask_item, "ask_intent": self.ask_intent,
+            "ask_record": {k: [{"ask": r["ask"], "intent": r["intent"], "asks": list(r["asks"]), "rev": r.get("rev", -1), "ordered": bool(r.get("ordered"))} for r in v]
+                           for k, v in self.ask_record.items()},
+            "ask_streak": self.ask_streak, "asks_unanswered": self.asks_unanswered, "last_ask": self.last_ask, "ask_item": self.ask_item, "ask_intent": self.ask_intent,
             "deep_dive_asked": sorted(self.deep_dive_asked), "warnings_given": self.warnings_given, "conduct_notes": self.conduct_notes, "away": self.away, "change_given": self.change_given,
             "refusals": self.refusals, "changes_round": self.changes_round, "gave_up_items": sorted(self.gave_up_items),
             "reply_owed": self.reply_owed, "owed_text": self.owed_text if self.reply_owed else "",
@@ -2731,9 +2834,13 @@ class Conductor:
         c.flow_log = list(data.get("flow_log") or [])
         c.code_text = str(data.get("code_text") or "")
         c.lines = picker_for(blueprint, data.get("lines"))          # a checkpoint from before the pools has none: every line is fresh
-        c.ask_record = {str(k): [{"ask": str(r["ask"]), "intent": str(r.get("intent", "")), "asks": list(r.get("asks") or [])} for r in v]
+        # (a checkpoint from before 2026-12-12 has no "rev", "ordered" or asks_unanswered: a record then counts as answered since, so the next different question
+        # clears it, and the old streak, which counted unanswered asks on a problem, stands in for the new count)
+        c.ask_record = {str(k): [{"ask": str(r["ask"]), "intent": str(r.get("intent", "")), "asks": list(r.get("asks") or []), "rev": int(r.get("rev", -1)),
+                                  **({"ordered": True} if r.get("ordered") else {})} for r in v]
                         for k, v in (data.get("ask_record") or {}).items()}
         c.ask_streak, c.last_ask = int(data.get("ask_streak", 0)), str(data.get("last_ask", ""))
+        c.asks_unanswered = int(data.get("asks_unanswered", c.ask_streak))
         c.ask_item, c.ask_intent = str(data.get("ask_item", "")), str(data.get("ask_intent", ""))
         c.deep_dive_asked = {int(n) for n in data.get("deep_dive_asked") or []}
         c.promise_asks = {str(k): int(v) for k, v in (data.get("promise_asks") or {}).items()}      # a checkpoint from before the focus has none
