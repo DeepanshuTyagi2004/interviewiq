@@ -144,6 +144,13 @@ async def persona_stage(ctx: Context, arc: list[ArcPhase], llm, trace: RunTrace,
 # ---------------------------------------------------------------- personalization
 
 
+def has_resume_material(profile) -> bool:
+    """The profile names at least one project or job with something to ask about (a description, a stack, or a title and employer)."""
+    projects = [p for p in (getattr(profile, "projects", None) or []) if getattr(p, "name", None) and (getattr(p, "summary", None) or getattr(p, "stack", None))]
+    jobs = [e for e in (getattr(profile, "experience", None) or []) if getattr(e, "title", None) or getattr(e, "company", None)]
+    return bool(projects or jobs)
+
+
 def _profile_view(ctx: Context) -> dict:
     return ctx.request.candidate_profile.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
 
@@ -177,6 +184,8 @@ async def personalization_stage(ctx: Context, llm, trace: RunTrace, settings: Se
                                 planned: list[str] | None = None, seed: str = "") -> PersonalizationOut:
     needs_probes = ctx.round_type == "hiring-manager"
     wants_questions = needs_probes or ctx.extra_part
+    # A pure behavioural round asks one follow-up about the candidate's own work when the profile describes any (audit 2026-12-12).
+    behavioural_probe = ctx.round_type == "behavioural" and has_resume_material(ctx.request.candidate_profile)
     rnd = ctx.request.round
     view = {**_round_view(ctx), "level": ctx.level,
             # Internal only (never shown to the candidate): what the round's own description says it covers.
@@ -189,6 +198,8 @@ async def personalization_stage(ctx: Context, llm, trace: RunTrace, settings: Se
 
     def check(out: PersonalizationOut) -> list[str]:
         problems = ["resume_probes needs at least one entry for a hiring-manager round"] if needs_probes and not out.resume_probes else []
+        if behavioural_probe and not out.resume_probes:
+            problems.append("resume_probes needs at least one entry: a behavioural follow-up about a project or job the profile names")
         if ctx.extra_part and not out.round_questions:
             problems.append("round_questions needs 2-4 entries: the round's topics and notes name parts its problems don't cover")
         coding = coding_round_questions(out) if wants_questions else []
@@ -199,7 +210,7 @@ async def personalization_stage(ctx: Context, llm, trace: RunTrace, settings: Se
         return problems
 
     out = await structured(llm, trace, "personalization", "personalization", P.PERSONALIZATION_SYSTEM,
-                           P.personalization_prompt(view, _profile_view(ctx), needs_probes, wants_questions), PersonalizationOut,
+                           P.personalization_prompt(view, _profile_view(ctx), needs_probes, wants_questions, behavioural_probe), PersonalizationOut,
                            settings, check=check)
     # Round questions belong only where the round has time for them; elsewhere they contradicted the slots.
     return out if wants_questions else out.model_copy(update={"round_questions": []})

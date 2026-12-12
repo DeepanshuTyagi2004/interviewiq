@@ -3697,7 +3697,28 @@ components:
           properties:
             headline: { type: string, nullable: true }
             skills: { type: array, items: { type: string } }
-            projects: { type: array, items: { type: string } }
+            projects: { type: array, items: { type: string }, description: Project names, in resume order. }
+            project_details:
+              type: array
+              description: A short view of each project (at most 6), so a follow-up can be about the candidate's own work. No links.
+              items:
+                type: object
+                required: [name, stack, summary]
+                properties:
+                  name: { type: string }
+                  stack: { type: array, items: { type: string } }
+                  summary: { type: string, nullable: true, description: At most 240 characters. }
+            experience:
+              type: array
+              description: A short view of each job or internship (at most 5). No dates, no contact details.
+              items:
+                type: object
+                required: [title, company, summary, internship]
+                properties:
+                  title: { type: string, nullable: true }
+                  company: { type: string, nullable: true }
+                  summary: { type: string, nullable: true, description: At most 240 characters. }
+                  internship: { type: boolean }
     SessionBriefing:
       type: object
       description: The only candidate-visible part of a blueprint. Never topics, problems or difficulty.

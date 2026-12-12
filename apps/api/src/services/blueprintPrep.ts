@@ -190,23 +190,54 @@ export function profileProjection(p: CandidateProfileResponse | null, fragments:
   };
 }
 
+/** The profile as the live interviewer gets it. `projects` stays a list of names (the conductor and the director read it as such). */
+export interface LiveProfile {
+  headline: string | null;
+  skills: string[];
+  projects: string[];
+  project_details: { name: string; stack: string[]; summary: string | null }[];
+  experience: { title: string | null; company: string | null; summary: string | null; internship: boolean }[];
+}
+
+/** How much of the profile a live round carries: enough for a grounded follow-up, small enough to sit in every talker request. */
+export const LIVE_PROFILE_LIMITS = { projects: 6, experience: 5, stack: 6, summaryChars: 240 } as const;
+
+function clip(text: string | null | undefined, max: number): string | null {
+  const t = (text ?? "").replace(/\s+/g, " ").trim();
+  if (!t) return null;
+  return t.length <= max ? t : `${t.slice(0, max - 1).trimEnd()}…`;
+}
+
+export function liveProfile(p: BlueprintCandidateProfile): LiveProfile {
+  const L = LIVE_PROFILE_LIMITS;
+  return {
+    headline: p.headline,
+    skills: p.skills,
+    projects: p.projects.map((x) => x.name),
+    project_details: p.projects.slice(0, L.projects).map((x) => ({
+      name: x.name, stack: (x.stack ?? []).slice(0, L.stack), summary: clip(x.summary, L.summaryChars),
+    })),
+    experience: p.experience.filter((e) => e.title || e.company).slice(0, L.experience).map((e) => ({
+      title: e.title ?? null, company: e.company ?? null, summary: clip(e.summary, L.summaryChars), internship: e.internship,
+    })),
+  };
+}
+
 export class BlueprintPrepService {
   constructor(private readonly d: BlueprintPrepDeps) {}
 
-  /** What the live interviewer needs about the candidate (spec §8.2): a first name and the profile's skills,
-   *  headline and project names. No contact details. */
-  async liveContext(session: InterviewSessionRow): Promise<{ firstName: string | null; profile: { headline: string | null; skills: string[]; projects: string[] } }> {
+  /** What the live interviewer needs about the candidate (spec §8.2): a first name and the profile's skills, headline, project
+   *  names, and a short view of each project (stack, what it was) and each job or internship (title, company, what they did), so a
+   *  behavioural or hiring-manager follow-up can be about the candidate's own work (audit 2026-12-12). Bounded in size
+   *  (`LIVE_PROFILE_LIMITS`). No contact details, no links, no dates, no scores. */
+  async liveContext(session: InterviewSessionRow): Promise<{ firstName: string | null; profile: LiveProfile }> {
     const [profile, fragmentRows, user] = await Promise.all([
       this.d.candidateProfiles.getProfile(session.candidateId),
       this.d.fragments.findByUserId(session.candidateId),
       this.d.users.findById(session.candidateId),
     ]);
     const fragments = new Map(fragmentRows.filter((f) => isObject(f.data)).map((f) => [f.source as string, f.data]));
-    const p = profileProjection(profile, fragments);
-    return {
-      firstName: user?.name?.trim().split(/\s+/)[0] || null,
-      profile: { headline: p.headline, skills: p.skills, projects: p.projects.map((x) => x.name) },
-    };
+    return { firstName: user?.name?.trim().split(/\s+/)[0] || null, profile: liveProfile(profileProjection(profile, fragments)) };
   }
 
   /** The minimal candidate profile blueprint prep sends, for other runs (round evaluation) that need the same view. */

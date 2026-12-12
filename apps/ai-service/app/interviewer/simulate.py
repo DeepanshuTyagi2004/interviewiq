@@ -319,7 +319,12 @@ async def load_with_profile(session_id: str, skills: list[str]) -> tuple[dict[st
                "round": {"company": rnd.get("company"), "company_name": rnd.get("company"), "role": "Software Engineer",
                          "level": "", "round_type": rnd.get("type"), "duration_mins": rnd.get("duration_mins")},
                "profile": {"headline": profile.get("headline"), "skills": skills or profile.get("skills") or [],
-                           "projects": [p.get("name") for p in profile.get("projects") or []]}}
+                           "projects": [p.get("name") for p in profile.get("projects") or []],
+                           # As the API's live context carries them (blueprintPrep.ts liveProfile): a short view of each project and job.
+                           "project_details": [{"name": p.get("name"), "stack": p.get("stack") or [], "summary": p.get("summary")}
+                                               for p in (profile.get("projects") or [])[:6] if p.get("name")],
+                           "experience": [{"title": e.get("title"), "company": e.get("company"), "summary": e.get("summary"),
+                                           "internship": bool(e.get("internship"))} for e in (profile.get("experience") or [])[:5]]}}
     return blueprint, context, profile
 
 

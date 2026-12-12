@@ -41,6 +41,7 @@ from app.interviewer.prompts import (CONDUCT_CHECK_PROMPT, code_signature, code_
 from app.interviewer.predicates import aimed_at_them, board_typed_text, content_words, directed_abuse, echo_stems, maybe_conduct
 from app.interviewer.talker import PROBLEM_GUESS_ANSWER, REFUSAL_MIN_WORDS, SCREEN_CLAIM, opens_with_verdict, Pacing, TalkerFailed, TalkerTurn, TurnResult, turn_opener
 from app.interviewer.plan import reveal_text
+from app.blueprint.vocabulary import family
 from app.interviewer.tools import ToolExecutor, tools_for
 from app.interviewer.workspace import window_code
 
@@ -1515,7 +1516,28 @@ class InterviewRun:
             "warnings": self._warnings_view(),
             # How a behavioural part of a technical round is run (round packs): shown while that question is current.
             **({"item_rules": rules} if (rules := self._item_rules("talker")) else {}),
+            **({"resume_probe": owed} if (owed := self._resume_probe_owed(item)) else {}),
         }
+
+    def _resume_probe_owed(self, item) -> dict[str, Any] | None:
+        """A pure behavioural round asks at least one follow-up grounded in the candidate's own resume when the blueprint prepared one
+        (audit 2026-12-12). Owed on every question of the round until the interviewer has asked one of the prepared probes (read from the
+        transcript, so a restored run needs no new state); `last` on the round's last question, where the line is firmer."""
+        try:
+            if family(self.conductor.round_type) != "behavioural" or item.kind != "slot":
+                return None
+            probes = [p for p in (self.d.blueprint.get("personalization") or {}).get("resume_probes") or []
+                      if isinstance(p, dict) and str(p.get("prompt") or "").strip()]
+            if not probes:
+                return None
+            prompts = [str(p["prompt"]) for p in probes]
+            if any(t.get("speaker") == "interviewer" and matches_probe(str(t.get("text") or ""), prompts) for t in self.transcript):
+                return None
+            later = self.conductor.items[self.conductor.index + 1:]
+            return {"prompt": prompts[0], "grounded_in": probes[0].get("grounded_in"),
+                    "last": not any(i.kind == "slot" and i.status == "pending" for i in later)}
+        except Exception:  # noqa: BLE001 - a missing nudge must never break a turn
+            return None
 
     def _code_focus_line(self) -> int | None:
         """The line the candidate last edited or put the caret on (from the activity events), or None."""
