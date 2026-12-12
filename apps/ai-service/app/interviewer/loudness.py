@@ -2,7 +2,8 @@
 
 Someone thinking aloud or muttering the problem to themselves speaks more quietly than someone asking the interviewer something. This module
 measures each utterance's level from the candidate's microphone track and compares it with that candidate's own usual level. It is evidence only:
-a quiet utterance with no ask in it is placed as thinking aloud by `addressed.classify_by_rules`, and the label goes to the model check and the trace.
+a quiet utterance with no ask in it, outside the answer window of the interviewer's last question and on an item with a workspace, is placed as thinking
+aloud by `addressed.classify_by_rules` (a quiet reply right after a question is an answer: audit 2026-12-12), and the label goes to the model check and the trace.
 Everything degrades silently: no track, no frames, any error means the volume is unknown (`None`), and nothing here raises or blocks a reply.
 Only the loudness of the audio is kept (a number), never the audio."""
 from __future__ import annotations
