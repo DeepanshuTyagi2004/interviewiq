@@ -11,7 +11,7 @@ The live interviewer (Module 03; spec `docs/superpowers/specs/2026-10-08-live-in
 - Decisions: `change_decision.py` (`decide_change()`, `fallback_action()`), `addressed.py` (talk-to-me versus thinking aloud), `closing.py` (farewell and wrap-up detection), `predicates.py`, `loudness.py` (`CandidateLoudness`), `keyterms.py` (`stt_keyterms()`).
 - Guard and checks: `guard.py` (leak guard, `Verdict`), `tracecheck.py` (trace checks over a run record), `trace.py` (`python -m app.interviewer.trace <session_id>`).
 - Workspace: `protocol.py` (`PROTOCOL_VERSION`, topics, message models), `workspace.py` (`WorkspaceBridge`), `activity.py` (`ActivityTracker`), `digest.py`.
-- Infra: `llm.py` (`OpenRouterChat`, `FailoverChat`, `build_chats()`), `api_client.py` (`ApiClient`), `store.py` (`MongoStore`, `MemoryStore`), `voices.py` (`build_tts()`), `heartbeat.py`, `lifecycle.py`, `persona.py`, `simulate.py` (`simulate()`), `judge.py`, `judge_prompt.py`.
+- Infra: `llm.py` (`OpenRouterChat`, `FailoverChat`, `build_chats()`), `api_client.py` (`ApiClient`), `store.py` (`MongoStore`, `MemoryStore`), `voices.py` (`build_tts()`, `build_voice()`, `preferences_of()`), `voice_cache.py` (`VoiceCache`, fixed wordings replayed from disk, off by default), `cost.py` (`CostMeter`, `Prices`, the per-round cost record), `heartbeat.py`, `lifecycle.py`, `persona.py`, `simulate.py` (`simulate()`), `judge.py`, `judge_prompt.py`.
 
 ## Invariants
 

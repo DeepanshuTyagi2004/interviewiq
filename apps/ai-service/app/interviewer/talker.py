@@ -1053,6 +1053,10 @@ class TurnResult:
     hedged: bool = False           # the fallback (or a second request) was raced against a slow first one
     fillers: int = 0               # filler lines spoken while waiting
     attempts: list[dict[str, Any]] = field(default_factory=list)
+    # Requests of this turn that lost the race for the first token and were dropped: {"model", "ms", "opened"} (opened = it had begun to answer).
+    # Each sent the whole prompt; no usage comes back for a dropped stream, so the cost meter estimates it (audit 2026-12-12, C9). Kept apart from
+    # `attempts`, whose `ok: False` entries are counted as failures.
+    raced_out: list[dict[str, Any]] = field(default_factory=list)
     repaired: list[tuple[str, str]] = field(default_factory=list)    # (before, after) of every false start mended before it was spoken
     spoke_after_tools: bool = False    # the model answered with tool calls only: the words came from a second call made without tools
 
@@ -1424,11 +1428,16 @@ class TalkerTurn:
                     if winner is None:
                         winner = opened
                     else:
+                        result.raced_out.append({"model": getattr(chat, "model", None), "ms": elapsed_ms, "opened": True})
                         await opened.stream.aclose()
         finally:
+            pending = list(tasks.items())
             for task in tasks:
                 task.cancel()
-            for outcome in await asyncio.gather(*tasks, return_exceptions=True):
+            for (_, (chat, at)), outcome in zip(pending, await asyncio.gather(*tasks, return_exceptions=True)):
+                if winner is not None:               # a request still in flight when another model won: its prompt was sent for nothing
+                    result.raced_out.append({"model": getattr(chat, "model", None), "ms": int((loop.time() - at) * 1000),
+                                             "opened": isinstance(outcome, _Opened)})
                 if isinstance(outcome, _Opened):     # it finished in the same instant: close it
                     await outcome.stream.aclose()
         if winner is None:

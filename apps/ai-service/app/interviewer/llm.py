@@ -5,12 +5,15 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import logging
 import time
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Literal
 
 import httpx
 from openai import AsyncOpenAI
+
+logger = logging.getLogger(__name__)
 
 # Spec §3: the lowest-latency provider that supports every parameter we send (tools), OpenRouter's
 # own fallbacks allowed, and never a provider that retains or trains on prompts (personal data).
@@ -83,7 +86,13 @@ class StreamEvent:
 class OpenRouterChat:
     def __init__(self, *, api_key: str, base_url: str, model: str, reasoning: str, timeout_s: float,
                  http_client: httpx.AsyncClient | None = None, routing: dict[str, Any] | None = None,
-                 session_id: str | None = None, temperature: float | None = None, sticky_provider: bool = False) -> None:
+                 session_id: str | None = None, temperature: float | None = None, sticky_provider: bool = False,
+                 role: str = "", on_usage: Any = None) -> None:
+        # Cost per round (cost.CostMeter.on_model_usage): called as on_usage(role, kind, usage) for every answered request ("call"), every warm-up
+        # ("warm_up") and every stream closed before its end ("unfinished": the losing side of the talker's race, a reply cut off). Never awaited,
+        # and a sink that raises is ignored: metering must not cost a reply.
+        self.role = role
+        self.on_usage = on_usage
         self._client = AsyncOpenAI(api_key=api_key, base_url=base_url, timeout=timeout_s, max_retries=0, http_client=http_client)
         self.model = model
         self.reasoning = reasoning
@@ -103,6 +112,20 @@ class OpenRouterChat:
         other = copy.copy(self)
         other.temperature = temperature
         return other
+
+    def with_role(self, role: str) -> "OpenRouterChat":
+        """The same chat under another role name for the cost meter (the small checks share the talker's model and key)."""
+        other = copy.copy(self)
+        other.role = role
+        return other
+
+    def _meter(self, kind: str, usage: dict[str, Any] | None) -> None:
+        if self.on_usage is None:
+            return
+        try:
+            self.on_usage(self.role, kind, usage or {})
+        except Exception:  # noqa: BLE001 - a cost record must never break a request
+            logger.debug("usage sink failed", exc_info=True)
 
     def _sampling(self) -> dict[str, Any]:
         return {} if self.temperature is None else {"temperature": self.temperature}
@@ -138,6 +161,8 @@ class OpenRouterChat:
         try:
             response = await self._client.chat.completions.create(model=self.model, messages=messages, max_tokens=1, extra_body=self._extra(), **kwargs)
             self._learn((getattr(response, "model_extra", None) or {}).get("provider"))
+            usage = getattr(response, "usage", None)
+            self._meter("warm_up", usage.model_dump() if hasattr(usage, "model_dump") else None)      # a warm-up bills its whole prompt
             return True
         except Exception:  # noqa: BLE001 - a warm-up is only an optimisation
             return False
@@ -145,47 +170,67 @@ class OpenRouterChat:
     async def stream(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None,
                      max_tokens: int = 400) -> AsyncIterator[StreamEvent]:
         kwargs: dict[str, Any] = {"tools": tools} if tools else {}
+        # A stream that is closed or cancelled before its last event returns no usage, but its prompt was sent (and may be billed): the loser of the
+        # talker's race, a reply the candidate cut. `outcome` says which end this request had, for the cost meter.
+        outcome = "unfinished"
+        response: Any = None
         try:
-            response = await self._client.chat.completions.create(
-                model=self.model, messages=messages, stream=True, max_tokens=max_tokens, extra_body=self._extra(), **self._sampling(), **kwargs)
-        except Exception as exc:  # noqa: BLE001 - any SDK or transport failure means "unavailable" (billing when the key is refused)
-            raise wrap_error(exc) from exc
-        pending: dict[int, dict[str, str]] = {}
-        usage: dict[str, Any] = {}
-        provider: str | None = None
-        try:
-            async for chunk in response:
-                provider = provider or (chunk.model_extra or {}).get("provider")
-                if chunk.usage is not None:
-                    usage = chunk.usage.model_dump()
-                if not chunk.choices:
-                    continue
-                delta = chunk.choices[0].delta
-                if delta.content:
-                    yield StreamEvent("text", text=delta.content)
-                for tc in delta.tool_calls or []:
-                    slot = pending.setdefault(tc.index, {"id": "", "name": "", "arguments": ""})
-                    if tc.id:
-                        slot["id"] = tc.id
-                    if tc.function is not None:
-                        slot["name"] += tc.function.name or ""
-                        slot["arguments"] += tc.function.arguments or ""
-        except LLMUnavailable:
-            raise
-        except Exception as exc:  # noqa: BLE001
-            raise wrap_error(exc) from exc
-        self._learn(provider)
-        for index in sorted(pending):
-            slot = pending[index]
-            error: str | None = None
             try:
-                args = json.loads(slot["arguments"] or "{}")
-            except json.JSONDecodeError:
-                args, error = {}, f"the arguments are not valid JSON: {slot['arguments'][:120]!r}"
-            if error is None and not isinstance(args, dict):
-                args, error = {}, f"the arguments are not a JSON object: {slot['arguments'][:120]!r}"
-            yield StreamEvent("tool_call", tool_call=ToolCall(slot["id"] or f"call_{index}", slot["name"], args, error=error))
-        yield StreamEvent("done", usage=usage, provider=provider)
+                response = await self._client.chat.completions.create(
+                    model=self.model, messages=messages, stream=True, max_tokens=max_tokens, extra_body=self._extra(), **self._sampling(), **kwargs)
+            except Exception as exc:  # noqa: BLE001 - any SDK or transport failure means "unavailable" (billing when the key is refused)
+                outcome = "failed"
+                raise wrap_error(exc) from exc
+            pending: dict[int, dict[str, str]] = {}
+            usage: dict[str, Any] = {}
+            provider: str | None = None
+            try:
+                async for chunk in response:
+                    provider = provider or (chunk.model_extra or {}).get("provider")
+                    if chunk.usage is not None:
+                        usage = chunk.usage.model_dump()
+                    if not chunk.choices:
+                        continue
+                    delta = chunk.choices[0].delta
+                    if delta.content:
+                        yield StreamEvent("text", text=delta.content)
+                    for tc in delta.tool_calls or []:
+                        slot = pending.setdefault(tc.index, {"id": "", "name": "", "arguments": ""})
+                        if tc.id:
+                            slot["id"] = tc.id
+                        if tc.function is not None:
+                            slot["name"] += tc.function.name or ""
+                            slot["arguments"] += tc.function.arguments or ""
+            except LLMUnavailable:
+                outcome = "failed"
+                raise
+            except Exception as exc:  # noqa: BLE001
+                outcome = "failed"
+                raise wrap_error(exc) from exc
+            self._learn(provider)
+            outcome = "done"               # the provider answered in full: what follows is ours, and the usage is known
+            self._meter("call", usage)
+            for index in sorted(pending):
+                slot = pending[index]
+                error: str | None = None
+                try:
+                    args = json.loads(slot["arguments"] or "{}")
+                except json.JSONDecodeError:
+                    args, error = {}, f"the arguments are not valid JSON: {slot['arguments'][:120]!r}"
+                if error is None and not isinstance(args, dict):
+                    args, error = {}, f"the arguments are not a JSON object: {slot['arguments'][:120]!r}"
+                yield StreamEvent("tool_call", tool_call=ToolCall(slot["id"] or f"call_{index}", slot["name"], args, error=error))
+            yield StreamEvent("done", usage=usage, provider=provider)
+        finally:
+            if outcome == "unfinished":
+                self._meter("unfinished", {"prompt_chars": _chars(messages)})
+                # Close the HTTP stream so the provider stops generating for a reply nobody will read (the SDK's stream has `close`; fakes may not).
+                close = getattr(response, "close", None)
+                if callable(close):
+                    try:
+                        await asyncio.shield(close())
+                    except BaseException:  # noqa: BLE001 - already leaving; nothing to do about a close that fails
+                        pass
 
     async def json(self, messages: list[dict[str, Any]], schema_name: str, schema: dict[str, Any],
                    max_tokens: int = 3000) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -197,18 +242,38 @@ class OpenRouterChat:
             raise wrap_error(exc) from exc
         provider = (getattr(response, "model_extra", None) or {}).get("provider")
         self._learn(provider)
+        usage = response.usage.model_dump() if response.usage else {}
+        self._meter("call", usage)                       # billed whether or not the reply parses
         content = (response.choices[0].message.content or "").strip() if response.choices else ""
         try:
             data = json.loads(content)
         except json.JSONDecodeError as exc:
+            if response.choices and getattr(response.choices[0], "finish_reason", None) == "length":
+                # The output cap (reasoning included) cut the reply: name the cap so the fix is a setting, not a guess.
+                logger.warning("%s reply cut at max_tokens=%d (schema %s): raise the cap or lower the reasoning effort", self.model, max_tokens, schema_name)
+                raise LLMUnavailable(f"cut at max_tokens={max_tokens}: {content[:120]}") from exc
             raise LLMUnavailable(f"not JSON: {content[:200]}") from exc
-        usage = response.usage.model_dump() if response.usage else {}
         if provider:
             usage = {**usage, "provider": provider}      # recorded with each brief's usage: which upstream served it (a cache hit needs the same one)
         return (data if isinstance(data, dict) else {}), usage
 
     async def aclose(self) -> None:
         await self._client.close()
+
+
+def _chars(messages: list[dict[str, Any]]) -> int:
+    """Roughly how much text a request carried (the cost meter's hint for a stream that returned no usage). Never raises."""
+    total = 0
+    try:
+        for message in messages:
+            content = message.get("content")
+            if isinstance(content, str):
+                total += len(content)
+            elif isinstance(content, list):
+                total += sum(len(str(part.get("text") or "")) for part in content if isinstance(part, dict))
+    except Exception:  # noqa: BLE001
+        pass
+    return total
 
 
 class FailoverChat:
@@ -263,43 +328,51 @@ class FailoverChat:
 
 
 def fallback_chat(settings, http_client: httpx.AsyncClient | None = None, *, reasoning: str | None = None,
-                  timeout_s: float = 30.0, session_id: str | None = None, temperature: float | None = None) -> OpenRouterChat | None:
+                  timeout_s: float = 30.0, session_id: str | None = None, temperature: float | None = None,
+                  role: str = "fallback", on_usage: Any = None) -> OpenRouterChat | None:
     if not settings.interviewer_fallback_model:
         return None
     return OpenRouterChat(api_key=settings.openrouter_api_key, base_url=settings.openrouter_base_url,
                           model=settings.interviewer_fallback_model,
                           reasoning=settings.interviewer_fallback_reasoning if reasoning is None else reasoning,
-                          timeout_s=timeout_s, http_client=http_client, session_id=session_id, temperature=temperature)
+                          timeout_s=timeout_s, http_client=http_client, session_id=session_id, temperature=temperature,
+                          role=role, on_usage=on_usage)
 
 
-def talker_chat(settings, http_client: httpx.AsyncClient | None = None, session_id: str | None = None) -> OpenRouterChat:
+def talker_chat(settings, http_client: httpx.AsyncClient | None = None, session_id: str | None = None, on_usage: Any = None) -> OpenRouterChat:
     return OpenRouterChat(api_key=settings.openrouter_api_key, base_url=settings.openrouter_base_url,
                           model=settings.interviewer_talker_model, reasoning=settings.interviewer_talker_reasoning,
                           timeout_s=30.0, http_client=http_client, session_id=session_id,
                           routing=talker_routing(settings.interviewer_talker_provider_order),
-                          temperature=settings.interviewer_talker_temperature, sticky_provider=settings.interviewer_sticky_routing)
+                          temperature=settings.interviewer_talker_temperature, sticky_provider=settings.interviewer_sticky_routing,
+                          role="talker", on_usage=on_usage)
 
 
-def director_chat(settings, http_client: httpx.AsyncClient | None = None, session_id: str | None = None) -> OpenRouterChat:
+def director_chat(settings, http_client: httpx.AsyncClient | None = None, session_id: str | None = None, on_usage: Any = None) -> OpenRouterChat:
     return OpenRouterChat(api_key=settings.openrouter_api_key, base_url=settings.openrouter_base_url,
                           model=settings.interviewer_director_model, reasoning=settings.interviewer_director_reasoning,
                           timeout_s=settings.interviewer_director_timeout_seconds, http_client=http_client, session_id=session_id,
                           routing=talker_routing(settings.interviewer_director_provider_order),
-                          temperature=settings.interviewer_director_temperature, sticky_provider=settings.interviewer_sticky_routing)
+                          temperature=settings.interviewer_director_temperature, sticky_provider=settings.interviewer_sticky_routing,
+                          role="director", on_usage=on_usage)
 
 
-def build_chats(settings, http_client: httpx.AsyncClient | None = None, *, session_id: str | None = None):
+def build_chats(settings, http_client: httpx.AsyncClient | None = None, *, session_id: str | None = None, on_usage: Any = None):
     """The talker, the talker's fallback (raced against it when it is slow; None if turned off) and the director, which
     fails over to its own copy of the fallback model. The worker and the simulator both use this.
+
+    `on_usage(role, kind, usage)` (cost.CostMeter.on_model_usage) hears every request of every chat: roles "talker", "fallback" (the raced model)
+    and "director" (both of its models: the role is who asked).
 
     With a `session_id` (and INTERVIEWER_STICKY_ROUTING on) each chat gets its own sticky-routing key, one per role: the talker, the
     director and the fallback send different prompts, so they must not share one provider's cache slot."""
     def key(role: str) -> str | None:
         return f"{session_id}:{role}" if session_id and settings.interviewer_sticky_routing else None
 
-    director = FailoverChat(director_chat(settings, http_client, key("director")), fallback_chat(
+    director = FailoverChat(director_chat(settings, http_client, key("director"), on_usage=on_usage), fallback_chat(
         settings, http_client, reasoning=settings.interviewer_director_reasoning, timeout_s=settings.interviewer_director_timeout_seconds,
-        session_id=key("director-fallback"), temperature=settings.interviewer_director_temperature),
+        session_id=key("director-fallback"), temperature=settings.interviewer_director_temperature, role="director", on_usage=on_usage),
         total_budget_s=settings.interviewer_director_total_budget_seconds)
-    return (talker_chat(settings, http_client, key("talker")),
-            fallback_chat(settings, http_client, session_id=key("fallback"), temperature=settings.interviewer_talker_temperature), director)
+    return (talker_chat(settings, http_client, key("talker"), on_usage=on_usage),
+            fallback_chat(settings, http_client, session_id=key("fallback"), temperature=settings.interviewer_talker_temperature, on_usage=on_usage),
+            director)

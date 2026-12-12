@@ -44,6 +44,10 @@ Code constants beside these: `agent.ENDPOINTING_MAX_DELAY_S` (3.0 s, the long wa
 | `SARVAM_TTS_MODEL` | `bulbul:v4-flash` | Sarvam voice model. | Owner's voice decision. | Latency. |
 | `SARVAM_TTS_VOICE` / `SARVAM_FEMALE_TTS_VOICE` | `shubh_enhi_ads` / `roopa_en_conversational` | Male and female interviewer voices on Sarvam. | Owner's voice decision. | None beyond taste. |
 | `SARVAM_TTS_MIN_BUFFER_SIZE` | `30` (Sarvam's lowest) | Characters Sarvam waits for before it starts speaking. | First audio too slow (it is already the lowest). | Higher delays first audio. |
+| `SARVAM_TTS_VOICE_WARM` / `SARVAM_TTS_VOICE_CRISP`, `INTERVIEWER_TTS_VOICE_WARM` / `INTERVIEWER_TTS_VOICE_CRISP` | `shubh_enhi_companion` / `shubh_enhi_banking`, `aura-2-arcas-en` / `aura-2-apollo-en` | The male voice for a candidate whose preference is a warm or a crisp voice (the live context's `preferences.voice`; `neutral` or none keeps the configured voice). `""` = the configured voice. | Owner's voice decision: the names are in each plugin's catalogue but were picked by name, not by ear. | A voice the provider refuses at start falls back to the configured one; a refusal later is a voice error like any other. |
+| `INTERVIEWER_TTS_PACE_SLOWER` / `INTERVIEWER_TTS_PACE_FASTER` | `0.9` / `1.1` | The voice's speed multiplier for `preferences.pace` (Sarvam `pace`, Deepgram `speed`); `normal` sends none. | By ear. | Unconfirmed live. |
+| `SARVAM_STT_LANGUAGE_HINDI` | `hi-IN` | The speech-to-text language for a candidate who chose Hinglish or Hindi (mode stays `SARVAM_STT_MODE`; Deepgram uses nova-3 `multi`, without keyterms). The talker's prefix then gets one DRAFT line lifting the English-only rule (`prompts.REPLY_LANGUAGE_NOTES`). | Hinglish is heard badly. | Unconfirmed live; English candidates are unaffected. |
+| `INTERVIEWER_VOICE_CACHE` / `INTERVIEWER_VOICE_CACHE_DIR` | `false` / `""` (a folder under the system temp directory) | Fixed wordings (fillers, acknowledgements, the fixed lines) are synthesised once per provider, model, voice, pace and sample rate and replayed from disk (`voice_cache.py`). Nothing the model wrote and nothing about the candidate is cached. A miss or any error is normal synthesis. | Turn on after listening to one round with it: the audit puts the saving at Rs 1.5 to 2.5 per 13 minutes. | Off by default: cached playback has not been heard live. The first use of each line costs one extra synthesis. |
 | `INTERVIEWER_TTS_VOICE` / `INTERVIEWER_FEMALE_TTS_VOICE` | `aura-2-orpheus-en` / `aura-2-athena-en` | Deepgram voices. | Only with `deepgram`. | None. |
 | `DEEPGRAM_MIP_OPT_OUT` | `true` | Opts candidates' speech out of Deepgram's model-improvement programme. | Never without the owner (personal data). | Privacy. |
 
@@ -56,11 +60,14 @@ Code constants beside these: `agent.ENDPOINTING_MAX_DELAY_S` (3.0 s, the long wa
 | `INTERVIEWER_TALKER_TEMPERATURE` | `0.7` | Sampling for the talker. | Two interviewers sound the same (raise) or it rambles (lower). | Guard hit rate changes. |
 | `INTERVIEWER_DIRECTOR_MODEL` | `deepseek/deepseek-v4.1-flash-1017` | The director model. | Brief quality or latency. | Latency over ~20 s makes briefs stale (`director_overrun`). |
 | `INTERVIEWER_DIRECTOR_REASONING` | `low` (**changed 2026-12-10**; was `medium`) | Director reasoning effort. Read by the director only. | Brief quality drops: set `medium` to restore the old behaviour. | In 03bc5a6f 44 % of the director's completion tokens were reasoning (~2.4 s per brief). `low` is unmeasured live. |
+| `INTERVIEWER_DIRECTOR_MAX_TOKENS` | `2000` (was the client default 3000) | The director's output cap, reasoning included. Stored replies are 424-1210 tokens at reasoning `low`. | Raise it together with the reasoning effort. | A reply cut by the cap is not JSON and the brief is lost (the log names the cap). |
+| `INTERVIEWER_DIRECTOR_SCHEMA_IN_PROMPT` | `compact` | How the brief's schema is written in the director's system prompt: `compact` is a one-line outline of every field, type and allowed value (817 characters); `full` is the whole JSON schema again (2,946 characters, the text before 2026-12-12). The request's `response_format` carries the full schema either way. | Briefs come back with missing or misnamed fields (set `full`). | One value per process: it is part of the cached prefix. Unconfirmed live. |
 | `EVALUATION_REASONING` | `medium` | Reasoning effort of the post-round graders and synthesis (`app/evaluation/graders.py`), split off on 2026-12-10 so a director change never changes grading. | Owner's grading decision. | Changes scores: never move it with the director's setting. |
 | `INTERVIEWER_DIRECTOR_TEMPERATURE` | `0.2` | Sampling for the director. | Rarely. | Unstable plans. |
 | `INTERVIEWER_FALLBACK_MODEL` | `z-ai/glm-5.3-flash` | Raced against a slow talker and used by the director when its own fails; `""` turns it off. | Fallback outage. | GLM cannot turn reasoning off. |
 | `INTERVIEWER_FALLBACK_REASONING` | `minimal` | Fallback reasoning effort. | Rarely. | Latency. |
 | `INTERVIEWER_TALKER_TIMEOUT_SECONDS` | `3.0` | Time to the talker's first token before the fallback is raced. | Provider latency changes. | Lower races more often (cost). |
+| `INTERVIEWER_FALLBACK_RACE_AFTER_SECONDS` | unset (= the talker timeout) | When the fallback model joins the race against a slow talker, apart from the timeout the filler lines and the deadline scale from. Every race sends the whole prompt to a second model; each turn records the requests that lost (`raced_out`) and the cost record prices them. | The cost record shows many `fallback` calls or closed streams (raise it). | A slow first model leaves that much more silence before the second starts. New 2026-12-12, unset = no change. |
 | `INTERVIEWER_TALKER_DEADLINE_SECONDS` | `32.0` | How long a reply keeps trying, with fillers, before giving up. | Rarely. | Long dead air or early failure. |
 | `INTERVIEWER_DIRECTOR_TIMEOUT_SECONDS` | `15.0` (was 45) | One director call's timeout. | Director latency. | Too low fails good briefs over to the fallback. |
 | `INTERVIEWER_DIRECTOR_TOTAL_BUDGET_SECONDS` | `25.0` | Both director calls together: the fallback model runs only with at least 3 s of this left (`FailoverChat`). | Director latency. | Higher makes briefs later (stale after 2 candidate turns) and can bill the prompt twice. |
@@ -84,6 +91,22 @@ Cost of the director, for comparison after a change: in round 03bc5a6f (audit re
 | `INTERVIEWER_AGENT_NAME` | `interviewer` | The name the worker registers under. The API dispatches to its own setting `LIVEKIT_AGENT_NAME` (`apps/api/src/config.ts`, default `interviewer`); the two must match. | A local stack: set `interviewer-dev` here and `LIVEKIT_AGENT_NAME=interviewer-dev` in `apps/api/.env` (owner action, not yet done). | Local and deployed workers with the same name share jobs ([footguns.md](footguns.md#two-workers-named-interviewer)). A mismatch: no worker takes the round. |
 | `INTERVIEWER_STOP_WHEN_DOWN` | `""` (`pnpm dev` sets local ports) | The worker stops when these servers stay unreachable, but never while a round is active (`lifecycle.round_active`); it stops once the round ends. | Dev only. | Set in production, the worker stops itself. |
 | `INTERVIEWER_IDLE_PROCESSES` / `INTERVIEWER_LOAD_THRESHOLD` | unset (LiveKit defaults) | Worker sizing for small hosts. | Memory pressure on a small host. | Too few idle processes slow the first join. |
+
+## Cost per round
+
+Every run stores a `cost` block (`cost.py`, written with each checkpoint and at the end): model usage per role (talker, fallback, director,
+checks, warm_up), streams closed before their end, speech-to-text seconds, spoken characters, agent room seconds, and an estimate from the price
+table below. `python -m app.interviewer.trace SESSION --cost` (or `--file RECORD.json --cost`) prints it; a round stored before 2026-12-12 gets
+an estimate derived from its turns and briefs. It is a cost record, never a score, and the provider invoices are the truth.
+
+| Setting | Default | What it does | When to change | Risk |
+|---|---|---|---|---|
+| `COST_SARVAM_STT_INR_PER_MINUTE` / `COST_SARVAM_TTS_INR_PER_10K_CHARS` | `0.49` / `20` | Sarvam list prices read 2026-12-12 (Saaras realtime, Bulbul v4 Flash). | Your contract price differs. | Only the estimate changes. |
+| `COST_DEEPGRAM_STT_USD_PER_MINUTE` / `COST_DEEPGRAM_TTS_USD_PER_1K_CHARS` | `0.0048` / `0.030` | Deepgram list prices (nova-3 streaming, Aura-2). | As above. | As above. |
+| `COST_LIVEKIT_AGENT_USD_PER_MINUTE` | `0.01` | LiveKit Cloud agent session minutes. `0` when the worker runs on your own server. | As above. | As above. |
+| `COST_INR_PER_USD` | `92` | The conversion used for the rupee total. | The rate moves. | As above. |
+| `COST_LLM_USD_PER_M_PROMPT` / `COST_LLM_USD_PER_M_COMPLETION` | `0.3` / `1.2` | Used only for a model call whose answer carried no cost and for streams closed before their end (an upper bound: the routing price cap). | The routing cap changes. | As above. |
+| `INTERVIEWER_WAIT_FOR_CANDIDATE_SECONDS` | `180` (was a fixed 15 minutes) | How long a dispatched interviewer waits in an empty room. A candidate in the room, or a round the API already has as live, gets 60 s more; go-live and the instructions page dispatch again when no interviewer is in the room. | Candidates often start later than 3 minutes after the instructions page and the first line feels slow (raise; `900` restores the old wait). | Unconfirmed live: it relies on the API dispatching again after the interviewer left. |
 
 ## Code constants (not settings)
 

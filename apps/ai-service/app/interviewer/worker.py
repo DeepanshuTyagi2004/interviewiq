@@ -9,7 +9,7 @@ import dataclasses
 import json
 import logging
 import time
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 
 from livekit import rtc
 from livekit.agents import AgentServer, AgentSession, JobContext, WorkerOptions, cli, room_io
@@ -22,7 +22,9 @@ from app.interviewer import lifecycle
 from app.interviewer.heartbeat import start_heartbeat
 from app.interviewer.agent import (InterviewerAgent, LiveKitSpeaker, PlaceholderLLM, build_turn_handling, watch_turn_detector,
                                    wire_session_events)
+from app.interviewer import prompts
 from app.interviewer.api_client import ApiClient
+from app.interviewer.cost import CostMeter, Prices
 from app.interviewer.keyterms import stt_keyterms
 from app.interviewer.director import default_gap
 from app.interviewer.llm import build_chats
@@ -32,13 +34,16 @@ from app.interviewer.run import InterviewRun, RunDeps
 from app.interviewer.store import MongoStore
 from app.interviewer.talker import Pacing
 from app.interviewer.tools import TOOLS
-from app.interviewer.voices import build_tts_for, male_persona, tts_voice, uses_sarvam
+from app.interviewer.voice_cache import VoiceCache, cacheable_lines
+from app.interviewer.voices import Preferences, build_tts_for, build_voice, male_persona, preferences_of, tts_voice, uses_sarvam
 from app.interviewer.workspace import WorkspaceBridge
 
 logger = logging.getLogger(__name__)
 ROOM_PREFIX = "interview-"
-WAIT_FOR_CANDIDATE_S = 15 * 60   # a waiting interviewer leaves after this long with no candidate (spec 2026-10-11 §4.3)
-ENTRY_GRACE_S = 60.0             # a candidate who is in the room when that wait ends gets this long more for their hello
+# A waiting interviewer leaves after this long with no candidate (spec 2026-10-11 §4.3 had 15 minutes; 3 since 2026-12-12: an agent in an
+# empty room is billed by the minute, and go-live dispatches a fresh interviewer when none is in the room). INTERVIEWER_WAIT_FOR_CANDIDATE_SECONDS.
+WAIT_FOR_CANDIDATE_S = 180.0
+ENTRY_GRACE_S = 60.0             # a candidate in the room, or a round that is already live, when that wait ends gets this long more for their hello
 BLUEPRINT_CHECK_S = 30.0         # while it waits, the interviewer checks this often that its blueprint is still the current one
 _REQUIRED = {"livekit_url": "LIVEKIT_URL", "livekit_api_key": "LIVEKIT_API_KEY", "livekit_api_secret": "LIVEKIT_API_SECRET",
              "openrouter_api_key": "OPENROUTER_API_KEY", "mongodb_url": "MONGODB_URL",
@@ -166,9 +171,21 @@ def uses_sarvam_stt(settings: Any) -> bool:
     return str(getattr(settings, "interviewer_stt_provider", "sarvam")).strip().lower() == "sarvam"
 
 
-def build_stt(settings: Settings, context: dict[str, Any], blueprint: dict[str, Any]):
+def build_stt(settings: Settings, context: dict[str, Any], blueprint: dict[str, Any], prefs: Preferences | None = None):
     """The speech-to-text, with the round's own names as keyterms (see `keyterms.py`); any trouble building them falls back to none.
-    Sarvam's realtime model has no keyterm list: the same terms go in as its plain-text `prompt` hint (decided 2026-10-18)."""
+    Sarvam's realtime model has no keyterm list: the same terms go in as its plain-text `prompt` hint (decided 2026-10-18).
+
+    A candidate who chose Hinglish or Hindi is heard with the Hindi language code (Sarvam: SARVAM_STT_LANGUAGE_HINDI, mode unchanged;
+    Deepgram: nova-3 "multi", which takes no keyterms). If the plugin refuses that, the round is heard as it was before preferences."""
+    if prefs is not None and prefs.language in ("hinglish", "hi"):
+        try:
+            return _build_stt(settings, context, blueprint, hindi=True)
+        except Exception as exc:  # noqa: BLE001 - a preference must never stop a round from starting
+            logger.warning("speech-to-text refused the %s preference: %s; listening as configured", prefs.language, exc)
+    return _build_stt(settings, context, blueprint, hindi=False)
+
+
+def _build_stt(settings: Settings, context: dict[str, Any], blueprint: dict[str, Any], *, hindi: bool):
     terms: list[str] = []
     if settings.interviewer_stt_keyterms:
         try:
@@ -178,12 +195,41 @@ def build_stt(settings: Settings, context: dict[str, Any], blueprint: dict[str, 
         except Exception:  # noqa: BLE001 - recognition still works without them
             logger.warning("stt keyterms rejected; continuing without them", exc_info=True)
     if uses_sarvam_stt(settings):
-        return sarvam.STTRealtime(language=settings.sarvam_stt_language, mode=settings.sarvam_stt_mode, api_key=settings.sarvam_api_key,
+        language = (str(getattr(settings, "sarvam_stt_language_hindi", "") or "").strip() if hindi else "") or settings.sarvam_stt_language
+        return sarvam.STTRealtime(language=language, mode=settings.sarvam_stt_mode, api_key=settings.sarvam_api_key,
                                   stream_type=settings.sarvam_stt_stream_type,
                                   vad_min_silence_ms=settings.sarvam_stt_min_silence_ms,
                                   prompt=("Names and terms in this conversation: " + ", ".join(terms) + ".") if terms else None)
-    options: dict[str, Any] = dict(model="nova-3", language="en-IN", api_key=settings.deepgram_api_key, mip_opt_out=settings.deepgram_mip_opt_out)
-    return deepgram.STT(**options, keyterm=terms) if terms else deepgram.STT(**options)
+    options: dict[str, Any] = dict(model="nova-3", language="multi" if hindi else "en-IN", api_key=settings.deepgram_api_key,
+                                   mip_opt_out=settings.deepgram_mip_opt_out)
+    return deepgram.STT(**options, keyterm=terms) if terms and not hindi else deepgram.STT(**options)
+
+
+def build_voice_cache(settings: Any, tts: Any, *, voice: str, pace: float | None, blueprint: dict[str, Any], meter: Any = None) -> VoiceCache | None:
+    """The cache of fixed wordings for this round's voice, or None when INTERVIEWER_VOICE_CACHE is off (the default) or it cannot be built.
+    Never raises: the round then synthesises every line, as it always did."""
+    if not getattr(settings, "interviewer_voice_cache", False):
+        return None
+    try:
+        from app.interviewer.run import BILLING_END_LINE, STT_DEAD_LINE
+        identity = (getattr(tts, "provider", ""), getattr(tts, "model", ""), voice, pace if pace is not None else "default",
+                    getattr(tts, "sample_rate", ""))
+        return VoiceCache(str(getattr(settings, "interviewer_voice_cache_dir", "") or "") or None, identity=identity,
+                          allowed=cacheable_lines(blueprint, extra=(BILLING_END_LINE, STT_DEAD_LINE)),
+                          synthesize=lambda text: tts.synthesize(text), meter=meter)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("the voice cache could not be set up (%s); every line will be synthesised", exc)
+        return None
+
+
+def round_pacing(settings: Any) -> Pacing:
+    """The talker's timings for a round. The fallback model joins the race when the first has said nothing for
+    INTERVIEWER_FALLBACK_RACE_AFTER_SECONDS; unset (the default), that is the talker timeout, as it always was. Every other timing still
+    scales from the talker timeout."""
+    hedge_s = settings.interviewer_talker_timeout_seconds
+    pacing = dataclasses.replace(Pacing.scaled(hedge_s), deadline_s=settings.interviewer_talker_deadline_seconds)
+    race_s = getattr(settings, "interviewer_fallback_race_after_seconds", None)
+    return dataclasses.replace(pacing, hedge_after_s=float(race_s)) if race_s else pacing
 
 
 async def blueprint_changed(session_id: str, loaded: dict[str, Any]) -> bool:
@@ -200,13 +246,14 @@ async def blueprint_changed(session_id: str, loaded: dict[str, Any]) -> bool:
 async def begin_when_candidate_arrives(*, bridge, run, store, session_id: str, blueprint: dict[str, Any],
                                        wait_s: float = WAIT_FOR_CANDIDATE_S, on_hello: Callable[[], None] | None = None,
                                        check_every_s: float = BLUEPRINT_CHECK_S, candidate_present: Callable[[], bool] = lambda: False,
-                                       grace_s: float = ENTRY_GRACE_S) -> str:
+                                       grace_s: float = ENTRY_GRACE_S, is_live: Callable[[], Awaitable[bool]] | None = None) -> str:
     """Hold the round until the candidate's browser says hello, then start it. Returns "started"; "ended" (this interview had
     already finished); "nobody" (no hello within `wait_s`); or "changed" (the blueprint was re-prepared while waiting).
 
     A finished interview is ended again at once, whether or not anyone arrives: reporting its end must not wait for a candidate.
     While waiting the blueprint is re-checked every `check_every_s`, so a re-prepared one is noticed before the candidate is in
-    the room. A candidate who is in the room when the wait ends gets `grace_s` more for their hello (they are just arriving)."""
+    the room. A candidate who is in the room when the wait ends gets `grace_s` more for their hello (they are just arriving), and so
+    does a round the API already has as live (`is_live`): they pressed Start and their browser is on its way in."""
     saved = await store.load_run(session_id)
     if saved and saved.get("ended_at"):
         await run.start(saved)
@@ -218,7 +265,7 @@ async def begin_when_candidate_arrives(*, bridge, run, store, session_id: str, b
         arrived = await bridge.wait_ready(min(check_every_s, left))
         if not arrived and await blueprint_changed(session_id, blueprint):
             return "changed"
-    if not arrived and candidate_present():
+    if not arrived and (candidate_present() or (is_live is not None and await is_live())):
         arrived = await bridge.wait_ready(grace_s)
     if not arrived:
         return "nobody"
@@ -285,13 +332,17 @@ async def entrypoint(ctx: JobContext) -> None:
     clock = StageClock(session_id)
     clock.mark("job_received")
     api = ApiClient(settings.api_base_url, settings.internal_api_key)
-    talker, talker_fallback, director = build_chats(settings, session_id=session_id)
+    meter = CostMeter(stt_provider="sarvam" if uses_sarvam_stt(settings) else "deepgram",
+                      tts_provider="sarvam" if uses_sarvam(settings) else "deepgram")
+    talker, talker_fallback, director = build_chats(settings, session_id=session_id, on_usage=meter.on_model_usage)
+    prompts.DIRECTOR_SCHEMA_STYLE = settings.interviewer_director_schema_in_prompt
     warm: TalkerWarmUp | None = None
     try:
         # Join first and listen at once: the browser says hello the moment it sees us, long before the blueprint
         # and context have loaded, and LiveKit drops a stream that has no handler yet. The bridge holds what
         # arrives until the run exists.
         await ctx.connect()
+        meter.connected()                                # agent room minutes are billed from here
         clock.mark("room_joined")
         if any(_is_agent(p) for p in ctx.room.remote_participants.values()):
             logger.warning("another interviewer is already in %s; leaving", ctx.room.name)
@@ -306,14 +357,17 @@ async def entrypoint(ctx: JobContext) -> None:
             return
         blueprint = {**blueprint, "persona": male_persona(blueprint.get("persona"), session_id)}   # every interviewer is a man
         context = await api.context(session_id)
+        prefs = preferences_of(context)                  # language, voice, pace; absent or unknown is today's behaviour
         clock.mark("context_loaded")
 
         store = MongoStore()
         hedge_s = settings.interviewer_talker_timeout_seconds
-        pacing = dataclasses.replace(Pacing.scaled(hedge_s), deadline_s=settings.interviewer_talker_deadline_seconds)
         run = InterviewRun(RunDeps(blueprint=blueprint, context=context, talker_chat=talker, director_chat=director,
                                    workspace=bridge, api=api, store=store, first_token_timeout_s=hedge_s,
-                                   fallback_chat=talker_fallback, pacing=pacing,
+                                   fallback_chat=talker_fallback, pacing=round_pacing(settings),
+                                   conduct_chat=talker.with_role("checks") if hasattr(talker, "with_role") else None,
+                                   director_max_tokens=settings.interviewer_director_max_tokens,
+                                   cost=meter, prices=Prices.from_settings(settings),
                                    addressed_mode=settings.addressed_check,
                                    endpointing_conversation_s=settings.interviewer_endpointing_min_delay_seconds,
                                    endpointing_problem_s=settings.interviewer_endpointing_problem_delay_seconds,
@@ -324,14 +378,15 @@ async def entrypoint(ctx: JobContext) -> None:
             warm.start_when(run.candidate_in_room)
         if settings.interviewer_warm_up:
             run.start_director_warm_up()                  # the director's ~12k-token round-stable prefix, so its first brief is not cold (03bc5a6f: 27.9 s)
-        voice = tts_voice(settings, blueprint.get("persona"))
+        tts, voice, pace = build_voice(settings, blueprint.get("persona"), prefs)
         session = AgentSession(
-            stt=build_stt(settings, context, blueprint),
-            tts=build_tts_for(settings, voice),
+            stt=build_stt(settings, context, blueprint, prefs),
+            tts=tts,
             llm=PlaceholderLLM(),
             turn_handling=build_turn_handling(settings),
         )
-        run.speaker = LiveKitSpeaker(session, ctx)
+        cache = build_voice_cache(settings, tts, voice=voice, pace=pace, blueprint=blueprint, meter=meter)
+        run.speaker = LiveKitSpeaker(session, ctx, cache=cache)
 
         async def _on_job_shutdown(reason: str = "") -> None:
             # A redeploy, a stop or the dev watchdog ends the job mid-round: write one last checkpoint so the next worker resumes from it. The page has no
@@ -366,13 +421,14 @@ async def entrypoint(ctx: JobContext) -> None:
         # a page refresh drops the candidate for a few seconds and LiveKit would close the session with them; the run
         # decides what an absence means (a violation, then "technical").
         await bridge.start_handling(run.on_web_message)
-        await session.start(agent=InterviewerAgent(run), room=ctx.room,
+        await session.start(agent=InterviewerAgent(run, voice_cache=cache), room=ctx.room,
                             room_options=room_io.RoomOptions(close_on_disconnect=False))
         clock.mark("session_started")
         ticker: asyncio.Task | None = None
         try:
             outcome = await begin_when_candidate_arrives(
                 bridge=bridge, run=run, store=store, session_id=session_id, blueprint=blueprint, on_hello=lambda: clock.mark("hello"),
+                wait_s=settings.interviewer_wait_for_candidate_seconds, is_live=lambda: session_is_live(api, session_id),
                 candidate_present=lambda: any(not _is_agent(p) for p in ctx.room.remote_participants.values()))
             if outcome != "started":
                 await end_without_round(outcome, ctx=ctx, run=run, api=api, session_id=session_id)
@@ -385,6 +441,8 @@ async def entrypoint(ctx: JobContext) -> None:
             lifecycle.clear_round_active(settings.interviewer_agent_name, session_id)
             if ticker is not None:
                 ticker.cancel()
+            if cache is not None:
+                cache.cancel()                 # a fixed line still being rendered for the voice cache is not worth keeping the job open
             await session.aclose()
     finally:
         if warm is not None:

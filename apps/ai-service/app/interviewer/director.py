@@ -30,6 +30,9 @@ RETRY_REASONS = frozenset({"item", "flow", "conduct"})
 # (03bc5a6f: 55 runs in 13 min; triggers were turns 25, workspace 17, both 5, and the 12 s gap alone cut only 35-40 % of them; the workspace-only
 # briefs repeated the one before: same goal, same move).
 STALE_RUN_S = 60.0
+# The brief's output cap when the caller gives none (the worker passes INTERVIEWER_DIRECTOR_MAX_TOKENS). It was the client's default 3000; stored
+# replies are 424-1210 tokens with reasoning "low" (audit 2026-12-12, C2). A reply cut by the cap is lost, so this keeps headroom.
+DEFAULT_MAX_TOKENS = 2000
 # After this many failures in a row the director waits before the next run instead of re-hitting the API on every trigger: base, doubling, capped.
 BACKOFF_AFTER = 2
 BACKOFF_BASE_S = 30.0
@@ -75,8 +78,10 @@ class Director:
                  on_failure: Callable[[str], Awaitable[None]] | None = None,
                  gap_for: Callable[[set[str]], float] | None = None, stamp: Callable[[], Any] | None = None,
                  worth_running: Callable[[set[str]], bool] | None = None, clock: Callable[[], float] = time.monotonic,
-                 sleep: Callable[[float], Awaitable[None]] = asyncio.sleep) -> None:
+                 sleep: Callable[[float], Awaitable[None]] = asyncio.sleep, max_tokens: int | None = None) -> None:
         self.chat = chat
+        self.max_tokens = int(max_tokens) if max_tokens else DEFAULT_MAX_TOKENS
+        self.dropped_wakes = 0              # keystroke-only wakes dropped at the staleness limit (see _pace)
         self.build_messages = build_messages
         self.on_brief = on_brief
         self.on_failure = on_failure
@@ -116,22 +121,32 @@ class Director:
                 await self._sleep(min(wait, 1.0))
                 continue
             if (self.worth_running is not None and self._last_started is not None and not reasons & URGENT_REASONS
-                    and now - self._last_started < STALE_RUN_S and not self.worth_running(reasons)):
-                await self._sleep(1.0)
-                continue
+                    and not self.worth_running(reasons)):
+                if now - self._last_started < STALE_RUN_S:
+                    await self._sleep(1.0)
+                    continue
+                if reasons <= {"workspace"}:
+                    # Keystrokes alone never buy a run (audit 2026-12-12, C2): the staleness limit used to let a wake that only the workspace asked
+                    # for run after 60 s although the code had not changed in any way worth reading. It is dropped; the next edit asks again and is
+                    # measured against the code the last brief read, so small edits add up. A candidate turn still runs at the limit.
+                    self._pending -= {"workspace"}
+                    self.dropped_wakes += 1
+                    return
             return
 
     async def _loop(self) -> None:
         while self._pending:
             if self.gap_for is not None:
                 await self._pace()
+                if not self._pending:
+                    break                   # the only reason was dropped (a keystroke-only wake with nothing worth reading)
             reasons, self._pending = self._pending, set()
             started = time.perf_counter()
             self._last_started = self._clock()
             stamp = self._asked_stamp if self.stamp is not None else None
             try:
                 messages = await self.build_messages()
-                data, usage = await self.chat.json(messages, "brief", BRIEF_SCHEMA)
+                data, usage = await self.chat.json(messages, "brief", BRIEF_SCHEMA, self.max_tokens)
                 brief = Brief.model_validate(data)
             except (ValidationError, Exception) as exc:  # noqa: BLE001 - never let a brief failure end the round
                 await self._failed(exc, reasons)

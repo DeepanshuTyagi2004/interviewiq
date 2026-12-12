@@ -130,6 +130,26 @@ def how_you_talk(blueprint: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+# DRAFT (owner review; audit 2026-12-12): the one line a candidate's language preference adds to the talker's prefix. The round rules say
+# "English only"; this line lifts that for a candidate who chose Hinglish or Hindi. Latin letters only: the voice is an English-Hindi voice
+# reading Latin text, and the guard that blocks other scripts (talker.foreign_script) stays as it is.
+REPLY_LANGUAGE_NOTES = {
+    "hinglish": ("Language: the candidate chose Hinglish. This replaces the English-only rules above: speak Hinglish, Hindi and English mixed "
+                 "the way engineers in India talk at work, written in Latin letters only, never Devanagari. Keep technical terms, code and "
+                 "the problem's wording in English."),
+    "hi": ("Language: the candidate chose Hindi. This replaces the English-only rules above: speak mostly Hindi, written in Latin letters only, "
+           "never Devanagari. Keep technical terms, code and the problem's wording in English."),
+}
+
+
+def reply_language_note(context: dict[str, Any]) -> str:
+    """The talker's reply-language line for the candidate's preference (`context["preferences"]["language"]`); "" for English, a missing block
+    or an unknown value, so the prefix is then byte-for-byte what it was."""
+    prefs = (context or {}).get("preferences")
+    language = prefs.get("language") if isinstance(prefs, dict) else None
+    return REPLY_LANGUAGE_NOTES.get(language.strip().lower(), "") if isinstance(language, str) else ""
+
+
 def talker_prefix(blueprint: dict[str, Any], context: dict[str, Any]) -> str:
     persona = blueprint.get("persona") or {}
     rnd = context.get("round") or {}
@@ -167,6 +187,7 @@ def talker_prefix(blueprint: dict[str, Any], context: dict[str, Any]) -> str:
         f"Your manner: {persona.get('style', '')}. {persona.get('disposition', '')}",
         talker_rules(blueprint),
         how_you_talk(blueprint),
+        reply_language_note(context),
         DATA_NOT_INSTRUCTIONS,
         "Request policies\n" + "\n".join(policies),
         "The plan (follow it, but adapt to the candidate)\n" + "\n".join(outline)
@@ -663,9 +684,45 @@ def director_stable_text(blueprint: dict[str, Any], context: dict[str, Any]) -> 
     return DIRECTOR_STABLE_HEAD + _stable_json(stable)
 
 
-def director_system_text(blueprint: dict[str, Any]) -> str:
-    return (rules_of(blueprint)["director"] + "\n\n" + DATA_NOT_INSTRUCTIONS
-            + "\n\nReply with JSON matching this schema (for_position is required):\n" + json.dumps(BRIEF_SCHEMA))
+def schema_outline(schema: dict[str, Any]) -> str:
+    """A JSON schema as one compact line: every field with its type, its allowed values and its description, nested objects and lists inline,
+    required fields marked. Deterministic (the field order is the schema's), so it is safe inside the director's cached prefix."""
+    defs = schema.get("$defs") or {}
+
+    def kind(node: dict[str, Any]) -> str:
+        if "$ref" in node:
+            return kind(defs.get(str(node["$ref"]).rsplit("/", 1)[-1]) or {})
+        if node.get("enum"):
+            return "|".join(json.dumps(v) for v in node["enum"])
+        if node.get("type") == "array":
+            return "[" + kind(node.get("items") or {}) + "]"
+        if node.get("type") == "object" or "properties" in node:
+            required = set(node.get("required") or [])
+            parts = []
+            for name, prop in (node.get("properties") or {}).items():
+                note = " (required)" if name in required else ""
+                if prop.get("description"):
+                    note += f" ({prop['description']})"
+                parts.append(f"{json.dumps(name)}: {kind(prop)}{note}")
+            return "{" + ", ".join(parts) + "}"
+        return {"integer": "int", "number": "number", "string": "str", "boolean": "bool"}.get(str(node.get("type")), "any")
+
+    return kind(schema)
+
+
+# How the brief's schema is written into the director's system prompt (INTERVIEWER_DIRECTOR_SCHEMA_IN_PROMPT; the worker sets it at start-up).
+# The request's response_format always carries the whole JSON schema, so the prompt need not repeat it: "compact" (audit 2026-12-12, C2) names
+# every field, type and allowed value on one line, about a third of the 2,946 characters "full" sends. DRAFT wording (owner review): the one
+# sentence above the outline. One value per process: changing it mid-round would end the cached prefix (invariant 37).
+DIRECTOR_SCHEMA_STYLE = "compact"
+BRIEF_OUTLINE = schema_outline(BRIEF_SCHEMA)
+
+
+def director_system_text(blueprint: dict[str, Any], schema_style: str | None = None) -> str:
+    head = rules_of(blueprint)["director"] + "\n\n" + DATA_NOT_INSTRUCTIONS
+    if (schema_style or DIRECTOR_SCHEMA_STYLE) == "full":
+        return head + "\n\nReply with JSON matching this schema (for_position is required):\n" + json.dumps(BRIEF_SCHEMA)
+    return head + "\n\nReply with JSON matching this outline (for_position is required):\n" + BRIEF_OUTLINE
 
 
 def director_transcript_text(transcript: list[dict[str, Any]]) -> str:
