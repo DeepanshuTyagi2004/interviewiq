@@ -12,13 +12,14 @@ import random
 import re
 import time
 from contextlib import aclosing
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Any, AsyncIterator, Callable
 
 from app.interviewer.activity import ActivityTracker, Utterance
-from app.interviewer.addressed import (ASK_ARMED_S, NUDGE_AFTER_S, QUICK_QUESTION, AddressedState, answers_checkin, classify_by_model, classify_by_rules,
-                                       has_question_cue, has_direct_ask_cue, is_invite)
+from app.interviewer.addressed import (ASK_ARMED_S, NUDGE_AFTER_S, QUICK_QUESTION, SILENCED_ASK_MAX_S, AddressedState, AddressedTuning, answers_checkin,
+                                       apply_volume, classify_by_model, classify_by_rules, has_question_cue, has_direct_ask_cue, is_invite,
+                                       is_question_shaped, repeats)
 from app.interviewer.brief import BRIEF_SCHEMA, Brief
 from app.interviewer.closing import (is_acknowledgement, asked_for_walkthrough, awaiting_answer, asks_for_help, narrating_a_walkthrough, trails_off, asks_for_constraints, asks_for_format, asks_for_hint, asks_to_explain, asks_for_simpler, _CONCLUDES, announces_coding_now, unsaid_warnings, addresses_the_candidate, announces_problem, asks_for_introduction, ends_with_goodbye, asks_for_next_problem, asks_for_questions, asks_if_right, asks_to_trace, asks_yes_no, states_assumption,
                                      asks_for_a_moment, asks_format_check, asks_interviewer_to_edit, asks_to_change_problem, gives_outline, grants_a_pause, makes_a_request,
@@ -47,7 +48,12 @@ logger = logging.getLogger(__name__)
 MAX_HISTORY = 20
 # The model addressed-check, started at the final transcript segment (before the endpointing wait ends) gets longer than the 0.8 s of one started at the end of
 # the turn: 03bc5a6f's model p50 was 652 ms and 30 % of the checks timed out to "unclear" at 0.8 s; it adds 0.65-0.8 s to about half the replies when started late.
-ADDRESSED_EARLY_TIMEOUT_S = 1.2
+# Pending orders the addressed gate never holds a reply back for (audit 2026-12-12: ANY pending order stood the gate down, so an order that could wait
+# turned clear self-talk into a reply). The urgent ones are said at once whoever the words were for; the rest answer something the candidate asked.
+# Every other order waits for the next pause, as it does at any other time (the ticker says it).
+ANSWERS_THE_CANDIDATE = frozenset({"answer_question", "reveal_request", "explain_request", "hint_request", "keep_problem", "decline_request", "hold",
+                                   "drop_question"})
+GATE_YIELDS_TO = URGENT_ORDERS | ANSWERS_THE_CANDIDATE
 # The talker's history is trimmed in blocks, not one message at a time (decided 2026-12-10): it grows to HISTORY_TRIM_AT messages, then the oldest
 # HISTORY_DROP go at once, so between trims the request prefix is byte-identical and only the tail is new. The sliding [-20:] window moved the
 # first history message on every turn once full, and 03bc5a6f's cached tokens flipped between ~6k, ~11.7k and 0 per turn.
@@ -246,6 +252,16 @@ def selection_asked_about(candidate_text: str, activity_text: str | None, ask: d
     return chosen if chosen and asked else ""
 
 
+@dataclass
+class _EarlyCheck:
+    """The addressed model check started at a final transcript segment: the words it was asked about, its task, the model's raw label, and the event that
+    ends its debounce wait (set when the turn ends, so the answer is never later than it would have been)."""
+    text: str
+    task: asyncio.Task
+    raw: dict[str, str]
+    go: asyncio.Event
+
+
 class _DownChat:
     """Stands in for the model chat while the small checks back off: every call fails at once, so each check takes its own no-model fallback."""
 
@@ -275,6 +291,9 @@ class RunDeps:
     pacing: Pacing | None = None
     conduct_chat: Any = None             # the conduct check's chat; the talker's when none is given
     addressed_mode: str = "off"          # "off" | "shadow" | "on" (setting ADDRESSED_CHECK); off keeps today's behaviour with no model call
+    # The addressed check's numbers (answer window, model budget, check-in interval, debounce of the early check, the quiet before a silenced question is
+    # answered). The defaults never sleep (debounce 0); the worker passes the settings (AddressedTuning.from_settings).
+    addressed: AddressedTuning = field(default_factory=AddressedTuning)
     # The short wait after the candidate's last word before their turn is committed, by phase (03bc5a6f: ten replies started on a mid-thought pause while
     # they thought aloud on the problem and were cut by their next word). The conversation parts keep the short wait; while a problem is current
     # the longer one applies. 0 for the problem wait turns the switch off (the session's own wait stays).
@@ -373,7 +392,8 @@ class InterviewRun:
         self._end_reply_at = float("-inf")           # when a reply carrying the end order last started: the ending's grace counts from it
         self.board_seen_by_director = ""
         self._tools_hash_turn: str | None = None
-        self._early_addr: tuple[str, asyncio.Task, dict[str, str]] | None = None     # the model check started at a final transcript segment: (words, task, raw label)
+        self._early_addr: _EarlyCheck | None = None      # the model check started (after a debounce) at a final transcript segment
+        self._checkin_prev_at: float | None = None       # addressed.checkin_last_at before the check-in now waiting to be played (put back if it never is)
         self._final_parts: list[str] = []                # the final segments of the turn being spoken (their join is the early check's text)
         self._content_seqs: set[int] = set()         # candidate turns since the last director run that carried content (director.turn_carries_content)
         self._director_code_seen = ""                 # the code the last director run read (director.code_changed_meaningfully)
@@ -678,6 +698,37 @@ class InterviewRun:
     def _typing_recently(self) -> bool:
         return self.d.clock() - self._code_at < CODE_QUIET_S
 
+    def _workspace_in_use(self, item: Any) -> bool:
+        """A code or board workspace belongs to this item. The coding-round self-talk rules (quiet voice, self-talk openers, narration while typing) apply
+        only there: a behavioural or hiring-manager question, and a behavioural part of a technical round, have none (audit 2026-12-12: every problem
+        slot was treated as a coding problem, which silenced answers)."""
+        return item.kind == "slot" and self.conductor.workspace_for(item) != "none"
+
+    def _rule_facts(self, text: str, item: Any, at: float) -> dict[str, Any]:
+        """What `classify_by_rules` needs about words that began at `at` (the Ask arm and the volume are the caller's)."""
+        on_problem = item.kind == "slot"
+        typing = self._typing_recently()
+        return {"last_line": self._last_line_for_addressed(), "reading": on_problem and self._reading_the_problem(text, item),
+                "typing": typing, "on_problem": on_problem, "workspace": self._workspace_in_use(item),
+                "answer_window": self.addressed.answer_window(at, self.d.addressed, code_changing=typing), "interviewer_name": self._interviewer_name()}
+
+    def _model_facts(self, text: str, item: Any, at: float, rules: dict[str, Any]) -> dict[str, Any]:
+        """What the one model check is told: the rules' facts plus how long ago the interviewer asked, whether that was answered and whether code is changing."""
+        st, on_problem = self.addressed, item.kind == "slot"
+        content = ((slot_by_id(self.d.blueprint, item.slot_id) or {}).get("problem", {}) if on_problem else {}).get("content") or {}
+        return {"last_line": rules["last_line"], "text": text, "phase": item.phase,
+                "problem_excerpt": str(content.get("statement") or content.get("question") or ""), "typing": rules["typing"],
+                "since_problem_s": (self.d.clock() - self._problem_shown_at) if self._problem_shown_at is not None else None,
+                "overlaps_problem": on_problem and self._shares_problem_words(text, item, 0.3), "on_problem": rules["workspace"],
+                "since_question_s": (at - st.question_at) if st.question_at is not None else None,
+                "question_answered": (st.answer_at is not None) if st.question_at is not None else None,
+                "code_changing": rules["typing"], "timeout_s": self.d.addressed.timeout_s}
+
+    def _repeats_silenced(self, text: str, item_id: str, now: float, silenced: dict | None) -> bool:
+        """They say again the question that was met with silence a moment ago: it was for the interviewer after all."""
+        return (silenced is not None and silenced.get("item_id") == item_id and now - float(silenced.get("at") or 0.0) <= SILENCED_ASK_MAX_S
+                and repeats(text, str(silenced.get("text") or "")))
+
     def _classify_addressed(self, text: str, item_id: str, now: float) -> str | None:
         """Who the words are for. The rules place most of them at once; what they cannot place goes to the model, as a task the reply awaits (mode on)
         or a record only (shadow). Returns the rule result (None while the model is still to say). `text` is the whole turn, a cut fragment joined to
@@ -691,7 +742,9 @@ class InterviewRun:
         self._speech_start = None
         armed = st.ask_armed_until is not None and began < st.ask_armed_until
         source, result = "rules", None
-        on_problem = item.kind == "slot"
+        rules: dict[str, Any] = {}
+        # A question met with silence is settled by what they say next: said again it is answered, anything else and they have moved on.
+        silenced, st.silenced_ask = st.silenced_ask, None
         if st.checkin_at is not None and not armed:
             # Their words answer "is that one for me?"
             source = "checkin_reply"
@@ -701,38 +754,37 @@ class InterviewRun:
             else:
                 result = "to_interviewer"
             st.checkin_at = None
+        elif not armed and self._repeats_silenced(text, item_id, now, silenced):
+            source, result = "repeat", "to_interviewer"
         else:
             if armed:
                 st.checkin_at = None                    # the button answers the check-in too: they are talking to the interviewer
-            reading = on_problem and self._reading_the_problem(text, item)
-            result = classify_by_rules(text, last_line=self._last_line_for_addressed(), reading=reading, typing=self._typing_recently(), ask_armed=armed,
-                                       on_problem=on_problem, volume=volume, interviewer_name=self._interviewer_name())
+            rules = self._rule_facts(text, item, began)
+            result = classify_by_rules(text, ask_armed=armed, volume=volume, **rules)
         st.ask_armed_until = None                       # the button counts once
         if QUICK_QUESTION.search(text):
             st.ask_armed_until = now + ASK_ARMED_S      # "quick question" arms like the button: the question that follows is for the interviewer
         ctx: dict[str, Any] = {"seq": self.seq, "item_id": item_id, "result": result, "source": source, "confidence": 1.0 if result else None,
                                "ms": 0, "mode": self.d.addressed_mode, "text": text, "direct_only": item_id in st.direct_only_items,
-                               "volume": volume, "level_db": level_db}
+                               "volume": volume, "level_db": level_db, "question_at": st.question_at,
+                               "since_question_s": round(began - st.question_at, 1) if st.question_at is not None else None,
+                               "answer_window": rules.get("answer_window")}
         self._addr_ctx = ctx
+        st.note_candidate_turn(result, text, now)      # an answer marks the interviewer's question answered; a model `to_interviewer` does so later
         if result is not None:
             if early is not None:
-                early[1].cancel()          # the rules placed it after all (volume, a check-in state): the model's answer is not needed
+                early.task.cancel()        # the rules placed it after all (volume, a check-in state): the model's answer is not needed
             self._addressed_now = (result, None)
             return result
-        since = now - self._problem_shown_at if self._problem_shown_at is not None else None
-        slot = (slot_by_id(self.d.blueprint, item.slot_id) or {}).get("problem", {}) if on_problem else {}
-        content = slot.get("content") or {}
-        excerpt = str(content.get("statement") or content.get("question") or "")
         recent = [x["text"] for x in self.transcript if x["speaker"] == "candidate"][-4:-1]
-        overlaps = on_problem and self._shares_problem_words(text, item, 0.3)
-        if early is not None and (early[0] != " ".join(text.lower().split()) or volume not in (None, "normal")):
-            early[1].cancel()          # another transcript, or a volume the model must be told about (it is only known now): the check is made again below
+        if early is not None and early.text != " ".join(text.lower().split()):
+            early.task.cancel()        # another transcript: the check is made again below
             early = None
         if early is not None:
+            # The early check is THE check (one call): its debounce ends now, and the volume, known only now, is applied to its answer (`apply_volume`).
             ctx["early"] = True
-        task = asyncio.create_task(self._model_addressed(ctx, early=early, last_line=self._last_line_for_addressed(), text=text, phase=item.phase,
-                                                          problem_excerpt=excerpt, typing=self._typing_recently(), recent=recent, since_problem_s=since,
-                                                          overlaps_problem=overlaps, on_problem=on_problem, volume=volume))
+            early.go.set()
+        task = asyncio.create_task(self._model_addressed(ctx, early=early, recent=recent, volume=volume, **self._model_facts(text, item, began, rules)))
         self._tasks.add(task)
         task.add_done_callback(self._done)
         self._addressed_now = (None, task)
@@ -750,10 +802,14 @@ class InterviewRun:
             logger.debug("loudness measure ignored: %s", exc)
             return None, None
 
+    @staticmethod
+    def _addressed_remarks() -> set[str]:
+        return {_norm(x) for key in ("addressed:checkin", "addressed:nudge", "addressed:reading") for x in LINES.get(key, ())}
+
     def _last_line_for_addressed(self) -> str:
         """The interviewer's last line that is not one of its own addressed remarks (the check-in "...for me?", the nudge, the reading nod): answering
         the check-in must not read as answering a question, and a later utterance is not an answer to a check-in the candidate already settled."""
-        pool = {_norm(x) for key in ("addressed:checkin", "addressed:nudge", "addressed:reading") for x in LINES.get(key, ())}
+        pool = self._addressed_remarks()
         for h in reversed(self.history):
             if h["role"] != "assistant":
                 continue
@@ -767,12 +823,16 @@ class InterviewRun:
         return {"result": ctx["result"], "source": ctx["source"], "confidence": ctx["confidence"], "ms": ctx["ms"], "mode": ctx["mode"],
                 "direct_only": bool(ctx.get("direct_only")),
                 **({"volume": ctx["volume"], "level_db": ctx.get("level_db")} if ctx.get("volume") or ctx.get("level_db") is not None else {}),
+                # why an utterance after a question was (not) taken as its answer: how long after the question it began, and whether that is inside the window
+                **({"since_question_s": ctx["since_question_s"], "answer_window": ctx.get("answer_window")} if ctx.get("since_question_s") is not None else {}),
                 **({"early": True} if ctx.get("early") else {})}
 
     def _start_early_addressed(self, segment: str) -> None:
-        """A final transcript segment arrived: when the rules cannot place the words so far, ask the model now, so the answer is ready when the turn ends
-        (audit 2026-12-10: the check started after the endpointing wait and was awaited before the talker). Keyed by the words, so another transcript
-        runs it again; the volume is only known at the end of the utterance, so a quiet or loud one is re-checked there. Never raises."""
+        """A final transcript segment arrived: when the rules cannot place the words so far, ask the model, so the answer is ready when the turn ends
+        (audit 2026-12-10: the check started after the endpointing wait and was awaited before the talker). Debounced (audit 2026-12-12, cost item C6): the
+        request is sent only when no further segment arrives within `early_debounce_s`, or at once when the turn ends, so a turn that arrives in several
+        segments pays for one call instead of one per segment (each earlier one was cancelled after it had been sent). Keyed by the words: the same words
+        again keep the running check, other words replace it. The volume is only known at the end of the utterance and is applied to the answer there. Never raises."""
         if self.d.addressed_mode == "off" or self.finishing or not self.begun.is_set() or self._small_checks_paused():
             return
         self._final_parts.append(segment.strip())
@@ -781,34 +841,45 @@ class InterviewRun:
         if st.checkin_at is not None:
             return                                           # the words answer a check-in: placed by rule
         now = self.d.clock()
-        on_problem = item.kind == "slot"
+        began = min(now, self._speech_start) if self._speech_start is not None and now - self._speech_start <= 90.0 else now
         armed = st.ask_armed_until is not None and now < st.ask_armed_until
-        reading = on_problem and self._reading_the_problem(text, item)
-        if classify_by_rules(text, last_line=self._last_line_for_addressed(), reading=reading, typing=self._typing_recently(), ask_armed=armed,
-                             on_problem=on_problem, volume=None, interviewer_name=self._interviewer_name()) is not None:
+        if not armed and self._repeats_silenced(text, item.item_id, now, st.silenced_ask):
+            return                                           # they repeat a question met with silence: placed by rule at the end of the turn
+        rules = self._rule_facts(text, item, began)
+        if classify_by_rules(text, ask_armed=armed, volume=None, **rules) is not None:
             return                                           # the rules place it: no model call (as on the late path)
+        key = " ".join(text.lower().split())
         if self._early_addr is not None:
-            self._early_addr[1].cancel()
-        slot = (slot_by_id(self.d.blueprint, item.slot_id) or {}).get("problem", {}) if on_problem else {}
-        content = slot.get("content") or {}
-        since = now - self._problem_shown_at if self._problem_shown_at is not None else None
+            if self._early_addr.text == key and not self._early_addr.task.done():
+                return                                       # the same words again (a repeated final): the check already under way is the one
+            self._early_addr.task.cancel()
         raw: dict[str, str] = {}
-        task = asyncio.create_task(classify_by_model(
-            self.d.conduct_chat or self.d.talker_chat, raw=raw, timeout_s=ADDRESSED_EARLY_TIMEOUT_S, last_line=self._last_line_for_addressed(), text=text,
-            phase=item.phase, problem_excerpt=str(content.get("statement") or content.get("question") or ""), typing=self._typing_recently(),
-            recent=[x["text"] for x in self.transcript if x["speaker"] == "candidate"][-3:], since_problem_s=since,
-            overlaps_problem=on_problem and self._shares_problem_words(text, item, 0.3), on_problem=on_problem, volume=None))
+        go = asyncio.Event()
+        task = asyncio.create_task(self._early_check(go, raw, recent=[x["text"] for x in self.transcript if x["speaker"] == "candidate"][-3:], volume=None,
+                                                     **self._model_facts(text, item, began, rules)))
         self._tasks.add(task)
         task.add_done_callback(self._done)
-        self._early_addr = (" ".join(text.lower().split()), task, raw)
+        self._early_addr = _EarlyCheck(key, task, raw, go)
 
-    async def _model_addressed(self, ctx: dict[str, Any], early: tuple[str, asyncio.Task, dict[str, str]] | None = None, **facts: Any) -> None:
+    async def _early_check(self, go: asyncio.Event, raw: dict[str, str], **facts: Any) -> tuple[str, float, str]:
+        """The early check itself: wait out the debounce (cut short when the turn ends), then the one model call. Cancelled while it waits, it has cost nothing."""
+        wait = self.d.addressed.early_debounce_s
+        if wait > 0 and not go.is_set():
+            try:
+                await asyncio.wait_for(go.wait(), wait)
+            except asyncio.TimeoutError:
+                pass
+        return await classify_by_model(self.d.conduct_chat or self.d.talker_chat, raw=raw, **facts)
+
+    async def _model_addressed(self, ctx: dict[str, Any], early: _EarlyCheck | None = None, **facts: Any) -> None:
         started = time.monotonic()
         chat = _DownChat() if self._small_checks_paused() else (self.d.conduct_chat or self.d.talker_chat)
         raw: dict[str, str] = {}
         if early is not None:
             try:
-                (result, confidence, source), raw = await early[1], early[2]       # never raises; bounded by its own timeout
+                (result, confidence, source), raw = await early.task, early.raw       # never raises; bounded by its own timeout
+                if source == "model":
+                    result = apply_volume(result, facts.get("text") or "", ctx.get("volume"))     # asked before the volume was known
             except asyncio.CancelledError:
                 early = None
         if early is None:
@@ -821,6 +892,9 @@ class InterviewRun:
             elif result == "unclear" and source == "model":
                 result = "thinking_aloud"   # the model cannot tell and there is no ask: stay out of it (never for a failed check)
         ctx.update(raw=raw.get("label"), result=result, source=source, confidence=confidence, ms=int((time.monotonic() - started) * 1000))
+        st = self.addressed
+        if result == "to_interviewer" and st.question_at is not None and st.question_at == ctx.get("question_at") and st.answer_at is None:
+            st.answer_at = self.d.clock()     # the model placed it as for the interviewer: their question has its (first) answer
         if not self._worth_a_director_run(facts.get("text") or "", result):
             self._content_seqs.discard(ctx["seq"])        # the model placed it as thinking aloud or reading: no director run for it alone
         self._record_addressed(ctx)
@@ -828,9 +902,49 @@ class InterviewRun:
     def _record_addressed(self, ctx: dict[str, Any]) -> None:
         self._spawn(self.d.store.update_turn(self.session_id, ctx["seq"], {"addressed": self._addressed_doc(ctx)}))
 
+    def _gate_yields_to_orders(self) -> bool:
+        """A pending order the gate must let a reply say now: an urgent one, one that answers something the candidate asked, or one made by this very
+        candidate turn (it responds to their words). Any other pending order waits for the next pause and never turns self-talk into a reply."""
+        since = self.turn_ended_at if self.turn_ended_at is not None else float("inf")
+        return any(o.kind in GATE_YIELDS_TO or o.at >= since for o in self.conductor.pending_orders())
+
+    def _note_silenced(self, text: str | None, item_id: str | None = None) -> None:
+        """A turn met with silence that may have been a question is not lost (audit 2026-12-12): it stays owed, to be answered after a few seconds of quiet
+        (tick) or when they say it again (`_classify_addressed`). One turn at a time, answered at most once, forgotten when they say anything else, when
+        the interviewer speaks, when the item changes or after SILENCED_ASK_MAX_S: never a loop. Not on an item where questions were invited: there
+        everything but a specific ask is silence by decision (2026-10-20)."""
+        if self.d.addressed_mode != "on" or not text or not is_question_shaped(text):
+            return
+        item_id = item_id or self.conductor.current().item_id
+        if item_id in self.addressed.direct_only_items:
+            return
+        self.addressed.silenced_ask = {"text": text, "at": self.d.clock(), "item_id": item_id}
+
+    def _answer_silenced_ask(self, now: float) -> None:
+        """Tick: the question met with silence is answered once they have been quiet (no speech, no typing) for `silenced_ask_quiet_s` after it."""
+        st = self.addressed
+        ask = st.silenced_ask
+        if ask is None:
+            return
+        at = float(ask.get("at") or 0.0)
+        if (self.d.addressed_mode != "on" or ask.get("item_id") != self.conductor.current().item_id or now - at > SILENCED_ASK_MAX_S
+                or self.conductor.ended or self.finishing):
+            st.silenced_ask = None
+            return
+        quiet = self.d.addressed.silenced_ask_quiet_s
+        if (quiet <= 0 or now - max(at, self._code_at) < quiet or self.conductor.candidate_speaking or self.conductor.agent_speaking
+                or self.tracker.turn_open(now) or self._reply_in_flight() or self.conductor.away_paused() or self.conductor.held()
+                or self._trailed is not None or self.answer_late is not None or self._patient()):
+            return
+        st.silenced_ask = None
+        self.answer_late = str(ask.get("text") or "")
+        self._speak_soon(force=True)
+
     async def _addressed_gate(self, candidate_text: str | None) -> tuple[str, str | None] | None:
-        """Mode on, before the talker: ("silent", None) when the words were for nobody, ("checkin", line) when the interviewer asks once whether they
-        were for it, None for a normal reply. A pending model check is awaited (its own timeout bounds the wait): the talker never runs beside it."""
+        """Mode on, before the talker: ("silent", None) when the words were for nobody, ("checkin", line) when the interviewer asks whether they
+        were for it, None for a normal reply. A pending model check is awaited (its own timeout bounds the wait): the talker never runs beside it.
+        The gate stands down (a normal reply) only for a pending order that cannot wait or that answers the candidate (`_gate_yields_to_orders`); any
+        other pending order waits, and with one waiting an unclear utterance gets the normal reply (which says it), never a check-in on top."""
         if self.d.addressed_mode != "on" or candidate_text is None:
             return None
         rule, task = self._addressed_now
@@ -838,7 +952,7 @@ class InterviewRun:
         self._addressed_now, self._addr_ctx = (None, None), {}
         if not ctx or (rule is None and task is None):
             return None
-        if (self.ask_for_turn is not None or self.conductor.pending_orders() or self._change_pending is not None or self.conductor.ended
+        if (self.ask_for_turn is not None or self._gate_yields_to_orders() or self._change_pending is not None or self.conductor.ended
                 or is_line_check(candidate_text) or self._change_in_flight or self._owed_question or self._yields_floor(candidate_text)
                 or self.conductor.line_hold()):          # never a check-in before the problem's own line is said (03bc5a6f seq 12)
             return None
@@ -850,17 +964,21 @@ class InterviewRun:
             return None if self._specific_ask(ctx) else ("silent", None)
         if result in ("reading_problem", "thinking_aloud"):
             return "silent", None
-        if result != "unclear":
-            return None
+        if result != "unclear" or self.conductor.pending_orders():
+            return None            # (an order is waiting to be said: the reply says it, never a check-in and then the order)
         if item_id in st.thinking_items and has_question_cue(ctx.get("text") or ""):
             return None            # they said they were thinking, then asked something: a real ask, answered (no check-in, no silence)
-        if item_id in st.checkin_used:
-            return None            # asked once on this problem: not asked again, and not silenced either (only "just thinking" does that): a normal reply
-        if ctx.get("source") == "fallback" and has_question_cue(ctx.get("text") or ""):
-            return None            # the model could not be asked and it reads like a question: answered, never checked in on or silenced
+        if ctx.get("source") == "fallback":
+            return None            # the model could not be asked: a normal reply, never a check-in (while their code is changing the lean was silence already)
+        now, every = self.d.clock(), self.d.addressed.checkin_every_s
+        if item_id in st.checkin_used and not (every > 0 and st.checkin_last_at is not None and now - st.checkin_last_at >= every):
+            # Asked on this problem less than `checkin_every_s` ago (or once per problem, when that is 0): not asked again yet, and not silenced either
+            # (only "just thinking" does that): a normal reply.
+            return None
         # The check-in counts as asked now; the nudge clock and the "answers the check-in" state start when the voice confirms it played (see _checkin_played).
+        self._checkin_prev_at = st.checkin_last_at
         st.checkin_used.add(item_id)
-        st.checkin_item, st.nudged = item_id, False
+        st.checkin_item, st.nudged, st.checkin_last_at = item_id, False, now
         return "checkin", self.conductor.lines.pick("addressed:checkin")
 
     def _nod(self, key: str) -> bool:
@@ -1059,6 +1177,8 @@ class InterviewRun:
             if (placed == "reading_problem" and not direct and self._addr_ctx.get("item_id") not in self.addressed.reading_said
                     and self._nod("addressed:reading")):
                 self.addressed.reading_said.add(self._addr_ctx["item_id"])
+            if placed == "thinking_aloud":
+                self._note_silenced(text)       # a question-shaped turn placed as muttering stays owed for a few seconds (audit 2026-12-12)
         elif needs_no_reply(text, last) or self._starts_coding_on_screen(text):
             self._skip_why = "ack" if needs_no_reply(text, last) else "starting_to_code"
             pass                                # "okay, writing it now": a real interviewer lets them type, as the gold transcript does
@@ -1186,6 +1306,11 @@ class InterviewRun:
         self._cut_before_audio = False
         self.history.append({"role": "assistant", "content": text.strip() + (" (interrupted)" if interrupted else "")})
         self.history = self.history[-MAX_HISTORY * 2:]
+        if _norm(text.strip()) not in self._addressed_remarks():
+            # The answer window counts from what they HEARD: a question opens it, any other line closes it (addressed.AddressedState.answer_window).
+            # The interviewer has spoken, so a question of theirs that was met with silence is no longer waiting on the quiet.
+            self.addressed.note_interviewer_line(text.rstrip().endswith("?") or awaiting_answer(text.strip()), self.d.clock())
+            self.addressed.silenced_ask = None
         if self.d.addressed_mode != "off" and is_invite(text):
             # The interviewer invited questions on this item ("let me know if..."): from here only a specific ask is answered there (direct-only, 2026-10-20).
             self.addressed.direct_only_items.add(self.conductor.current().item_id)
@@ -1258,6 +1383,7 @@ class InterviewRun:
             self._checkin_turn = None
             self.addressed.checkin_used.discard(self.addressed.checkin_item or "")
             self.addressed.checkin_at, self.addressed.checkin_item = None, None
+            self.addressed.checkin_last_at = self._checkin_prev_at
         if self._away_line is not None and self._away_line["turn"] == turn:
             self._away_line = None
         cur = self.conductor.current()
@@ -1800,6 +1926,7 @@ class InterviewRun:
             # Their words were for nobody (reading the problem, thinking aloud): no turn, no sound. The turn itself is recorded already.
             self._cut_short = False
             self.unanswered, self.conductor.reply_owed = None, False
+            self._note_silenced(candidate_text)         # ... unless it may have been a question: that stays owed for a few seconds (tick)
             return
         if candidate_text is None and self._patient():
             return                                      # they are busy answering the last question: no re-ask or probe yet (the tick tries again)
@@ -2588,6 +2715,7 @@ class InterviewRun:
                 self._checkin_turn = None
                 self.addressed.checkin_used.discard(self.addressed.checkin_item or "")
                 self.addressed.checkin_item = None
+                self.addressed.checkin_last_at = self._checkin_prev_at
         end = self.conductor.end_order
         if self.failures >= FAILURES_TO_END and self.first_failure_at is not None \
                 and self.d.clock() - self.first_failure_at >= TECHNICAL_AFTER_S:
@@ -2685,8 +2813,14 @@ class InterviewRun:
             return
         if self._problem_shown_at is not None:
             self._problem_shown_at = min(self._problem_shown_at + gap, now)
-        if self.addressed.checkin_at is not None:
-            self.addressed.checkin_at = min(self.addressed.checkin_at + gap, now)
+        st = self.addressed
+        if st.checkin_at is not None:
+            st.checkin_at = min(st.checkin_at + gap, now)
+        for name in ("checkin_last_at", "question_at", "answer_at"):
+            if getattr(st, name) is not None:
+                setattr(st, name, min(getattr(st, name) + gap, now))
+        if st.silenced_ask is not None:
+            st.silenced_ask["at"] = min(float(st.silenced_ask.get("at") or 0.0) + gap, now)
 
     async def _end_request_watchdog(self) -> None:
         await asyncio.sleep(END_REQUEST_WATCHDOG_S)
@@ -2753,6 +2887,7 @@ class InterviewRun:
             late, self._trailed = self._trailed[0], None
             if await self._for_nobody():
                 self.unanswered, self.conductor.reply_owed = None, False        # the model placed it as thinking or reading: nothing was asked
+                self._note_silenced(late)                                       # (a question-shaped one stays owed a little longer)
             else:
                 self.answer_late = late
                 self._speak_soon(force=True)
@@ -2761,6 +2896,7 @@ class InterviewRun:
                 and not self.conductor.candidate_speaking and not self.conductor.agent_speaking and not self.tracker.turn_open(now_s)
                 and not self._reply_in_flight() and not self.conductor.away_paused() and self._nod("addressed:nudge")):
             st.nudged = True       # one nudge after the check-in, never a second, never a reply: a silence is not a question
+        self._answer_silenced_ask(now_s)
         await self._sync_room_state()
         await self._sync_direct_only()
         now = self.d.clock()

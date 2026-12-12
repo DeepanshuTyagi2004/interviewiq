@@ -31,7 +31,7 @@ def test_direct_requests_are_for_the_interviewer():
 
 
 def test_self_talk_is_thinking():
-    for t in ("hmm let me think", "so if I take the first two digits", "wait, that double counts", "okay so maybe I start from the end"):
+    for t in ("hmm let me think", "so if I take the first two digits", "wait, that double counts", "okay so if I take the first digit and then the"):
         assert rules(t) == "thinking_aloud", t
     assert rules("now the loop over the string", typing=True) == "thinking_aloud"
 
@@ -105,7 +105,7 @@ def test_low_confidence_becomes_unclear():
 def test_timeout_and_errors_fall_back_to_lean():
     t = time.monotonic()
     assert run_model(Chat({"addressed": "to_interviewer", "confidence": 1}, delay=3.0)) == ("unclear", 0.0, "fallback")
-    assert time.monotonic() - t < 1.0
+    assert time.monotonic() - t < 1.5                      # one budget of 1.2 s (ADDRESSED_TIMEOUT_S)
     assert run_model(Chat(error=RuntimeError("boom")), text="the input is digits", since=10, overlaps_problem=True) == ("reading_problem", 0.0, "fallback")
     assert run_model(Chat({"addressed": "banana", "confidence": 1}))[2] == "fallback"
 
@@ -329,3 +329,195 @@ def test_a_hindi_question_with_no_address_word_is_muttering_unless_it_answers_th
     assert is_hindi_self_talk(q, last_line="Do you have any questions about the constraints?")
     assert not is_hindi_self_talk("Constraints wagairah dekh rahenge, ruk jao.", last_line="Do you have any questions about the constraints?")
     assert is_hindi_self_talk("Constraints wagairah dekh rahenge, ruk jao.", last_line="So how would you scan the array?")
+
+
+# ------------------------------------------------------------ audit 2026-12-12, section 2: answer window, workspace, self-talk shape, Hindi asks, the one model check
+from types import SimpleNamespace
+
+from app.interviewer.addressed import (ADDRESSED_PROMPT_VERSION, ADDRESSED_TIMEOUT_S, AddressedTuning, _messages, apply_volume, is_hindi_ask,
+                                       is_question_shaped, is_self_talk, repeats)
+
+Q = "How would you store the counts?"
+
+
+def placed(text, **kw):
+    base = dict(last_line=Q, reading=False, typing=False, ask_armed=False)
+    return classify_by_rules(text, **{**base, **kw})
+
+
+def test_an_answer_counts_only_inside_the_answer_window():
+    assert placed("I'd use a hash map", answer_window=True) == "to_interviewer"
+    assert placed("I'd use a hash map", answer_window=None) == "to_interviewer"            # the caller does not know when it was asked: the old rule
+    assert placed("so the loop starts from the second element", answer_window=False) is None      # long after the question: not its answer by rule, the model decides
+    assert placed("now the loop over the string", answer_window=False, typing=True) == "thinking_aloud"   # and narration while typing is narration again
+
+
+def test_short_answers_inside_the_window_are_answers_and_outside_it_are_never_silenced_by_rule():
+    for t in ("yes", "no", "n log n", "haan", "two pointers"):
+        assert placed(t, answer_window=True) == "to_interviewer", t
+        assert placed(t, answer_window=False) not in SILENT, t
+
+
+def test_words_that_share_the_questions_content_answer_it_outside_the_window_unless_typing():
+    assert placed("I would store the counts in a dictionary", answer_window=False) == "to_interviewer"
+    assert placed("the counts go here in this dictionary", answer_window=False, typing=True) == "thinking_aloud"
+    assert placed("the array has five elements in it", answer_window=False) is None       # shares nothing with the question
+
+
+def test_a_quiet_reply_right_after_a_question_is_an_answer_and_quiet_talk_later_is_not():
+    assert placed("n log n I think", volume="quiet", answer_window=True) == "to_interviewer"
+    assert placed("n log n I think", volume="quiet", answer_window=False) == "thinking_aloud"
+    assert placed("is n log n fine", volume="quiet", answer_window=False) not in SILENT         # a quiet question is never placed by the quiet rule
+    assert placed("kya array sorted hai", volume="quiet", answer_window=False, last_line="") is None   # nor a quiet Hindi ask
+
+
+def test_the_answer_window_state():
+    tune = AddressedTuning()
+    st = AddressedState()
+    assert st.answer_window(100.0, tune) is None                       # no question heard yet (or an old checkpoint): unknown
+    st.note_interviewer_line(True, 100.0)
+    assert st.answer_window(110.0, tune) is True                       # soon after the question
+    assert st.answer_window(150.0, tune) is True                       # the first thing said after it, within the longer bound
+    assert st.answer_window(100.0 + tune.answer_first_turn_s + 1, tune) is False
+    assert st.answer_window(150.0, tune, code_changing=True) is False  # they went back to the code: the late first turn is narration
+    assert st.answer_window(110.0, tune, code_changing=True) is True   # (soon after the question an answer is an answer, typing or not)
+    st.note_candidate_turn("thinking_aloud", "Hmm", 105.0)             # a filler does not use up "the first thing said"
+    assert st.answer_window(150.0, tune) is True
+    st.note_candidate_turn(None, "so the loop starts at one", 112.0)   # a turn that was not an answer does
+    assert st.answer_window(150.0, tune) is False and st.answer_window(118.0, tune) is True
+    st.note_candidate_turn("to_interviewer", "a hash map", 119.0)      # answered: more of the answer may follow for a short while, then it is over
+    assert st.answer_window(130.0, tune) is True and st.answer_window(150.0, tune) is False
+    st.note_candidate_turn("to_interviewer", "keyed by the character", 130.0)      # the first answer anchors the window: later ones never stretch it
+    assert st.answer_at == 119.0 and st.answer_window(145.0, tune) is False
+    st.note_interviewer_line(False, 160.0)                             # a line that asks nothing closes it
+    assert st.answer_window(161.0, tune) is None and st.question_at is None
+    st.note_interviewer_line(True, 170.0)                              # a new question starts clean
+    assert st.answer_at is None and st.question_turns == 0 and st.answer_window(171.0, tune) is True
+    assert AddressedState().answer_window(5.0) is None                 # the tuning is optional
+
+
+def test_self_talk_openers_are_fillers_and_fragments_only():
+    for t in ("hmm let me think", "wait, that double counts", "um so the index", "so if I take the first two digits", "okay so if I take the first digit and then the",
+              "I will try the brute force and", "maybe I", "Okay, so if I do this", "So, if I sort it"):
+        assert is_self_talk(t), t
+        assert placed(t, last_line="") == "thinking_aloud", t
+    for t in ("okay so my approach is to use a hash map", "I'll use a hash map", "I think I will use dp", "okay so maybe I start from the end",
+              "so if I sort it first then I can use two pointers", "if the array is empty, we return zero"):
+        assert not is_self_talk(t), t
+        assert placed(t, last_line="") is None, t                     # a whole sentence told to the interviewer: the model decides, never silence by rule
+    assert lean("okay so my approach is to use a hash map", since_problem_s=200, on_problem=True) == "unclear"
+
+
+def test_the_coding_round_rules_need_a_workspace_in_use():
+    # A behavioural or hiring-manager question (a problem slot with no workspace): no answer is lost to the self-talk opener, the typing or the quiet rule.
+    for kw in (dict(), dict(typing=True), dict(volume="quiet")):
+        assert placed("I will tell you about my internship project and", last_line="", workspace=False, **kw) is None, kw
+        assert placed("I will tell you about my internship project and", last_line="", workspace=True, **kw) == "thinking_aloud", kw
+    assert placed("so if I take that feedback", last_line="", workspace=False) is None
+    assert placed("Hmm", last_line="", workspace=False) == "thinking_aloud"            # a thinking noise is still nobody's, in any part
+    assert placed("hmm let me think", last_line="", on_problem=False, workspace=False) is None      # outside a problem nothing changed
+
+
+HINDI_ASKS = (
+    "kya main extra space use kar sakta hoon",
+    "main extra space use kar sakta hoon kya",
+    "kya array sorted hai",
+    "accha kya yeh sorted hai",
+    "kya input empty ho sakta hai?",
+    "toh kya hum sort kar sakte hain pehle",
+    "aap repeat kar sakte hain",
+    "yeh sahi hai na?",
+)
+HINDI_STILL_MUTTERING = (
+    "Theek hai, toh kya batana hai ismein?",               # "kya" opens the speaker's own deliberation
+    "kya karna hai isme",
+    "Isko chahiye kya? Three four kya hai?",               # a particle at the end of muttering
+    "To agar iska solution likhna padega kya bhai?",
+    "3 bars utha sakte hain to isne pehle ye utha liya",   # "sakte hain" with no question in it
+)
+
+
+def test_a_hindi_ask_goes_to_the_model_instead_of_being_silenced_by_the_word_list():
+    for t in HINDI_ASKS:
+        assert is_hindi_ask(t), t
+        assert not is_hindi_self_talk(t), t
+        for typing in (False, True):
+            assert placed(t, last_line="", typing=typing) is None, t       # typing or not: the model and the gate decide
+        assert placed(t, answer_window=True) == "to_interviewer", t        # and straight after a question it is the answer
+
+
+def test_hindi_muttering_with_a_particle_is_still_muttering():
+    for t in HINDI_STILL_MUTTERING:
+        assert not is_hindi_ask(t), t
+        assert is_hindi_self_talk(t), t
+        assert placed(t, answer_window=True) == "thinking_aloud", t
+    assert not is_hindi_ask("can I use extra space") and not is_hindi_ask("hmm okay")     # English is the English rules' business
+
+
+def test_question_shaped_and_repeats():
+    for t in ("what could zero decode to", "is zero allowed", "To agar iska solution likhna padega kya bhai?", "kya array sorted hai"):
+        assert is_question_shaped(t), t
+    for t in ("so the loop starts at one", "Usko bolna chahie. Okay okay that's fine.", "hmm"):
+        assert not is_question_shaped(t), t
+    assert repeats("what could zero decode to", "What could zero decode to?")
+    assert repeats("so what does the zero decode to here", "and what could zero decode to")
+    assert not repeats("the loop starts at one", "what could zero decode to")
+    assert not repeats("hmm", "what could zero decode to") and not repeats("", "x")
+
+
+def test_the_model_is_told_about_the_question_and_the_code():
+    facts = _messages(last_line=Q, text="a hash map", phase="coding", problem_excerpt="", typing=True, recent=[], since_question_s=42.4, question_answered=False)[1]["content"]
+    assert "Seconds since the interviewer last asked a question: 42" in facts and "already answered that question: no" in facts
+    assert "code is changing right now: yes" in facts
+    bare = _messages(last_line="", text="x", phase="coding", problem_excerpt="", typing=False, recent=[])[1]["content"]
+    assert "Seconds since" not in bare and "already answered" not in bare
+    assert ADDRESSED_PROMPT_VERSION == "a2" and ADDRESSED_TIMEOUT_S == 1.2
+
+
+def test_a_failed_check_is_silent_while_code_is_changing_and_unclear_otherwise():
+    class Down:
+        async def json(self, *a, **k):
+            raise RuntimeError("down")
+
+    def model(text, **kw):
+        return asyncio.run(classify_by_model(Down(), last_line="", text=text, phase="coding", problem_excerpt="", typing=False, recent=[], since_problem_s=200, **kw))
+
+    assert model("and what should this return", code_changing=True) == ("thinking_aloud", 0.0, "fallback")     # never an interruption of typing (it stays owed: the run)
+    assert model("so this goes into the map", code_changing=True)[0] == "thinking_aloud"
+    assert model("can you give me a hint", code_changing=True)[0] == "unclear"          # a plain request is never silenced
+    assert model("and what should this return", code_changing=False)[0] == "unclear"    # the gate replies to a failed check's unclear
+    assert model("so this goes into the map", code_changing=False)[0] == "unclear"
+    assert model("and what should this return")[0] == "unclear"                         # unknown: the old lean
+
+
+def test_a_model_that_places_a_hindi_ask_as_muttering_is_not_obeyed():
+    out = asyncio.run(classify_by_model(Chat({"addressed": "thinking_aloud", "confidence": 0.95}), last_line="", text="kya array sorted hai", phase="coding",
+                                        problem_excerpt="", typing=False, recent=[], since_problem_s=200))
+    assert out[0] == "unclear" and out[2] == "model"
+
+
+def test_the_volume_is_applied_to_an_unclear_answer_only():
+    assert apply_volume("unclear", "so this goes into the map", "quiet") == "thinking_aloud"
+    assert apply_volume("unclear", "what goes into the map", "quiet") == "unclear"
+    assert apply_volume("unclear", "what goes into the map", "loud") == "to_interviewer"
+    assert apply_volume("unclear", "so this goes into the map", "loud") == "unclear"
+    assert apply_volume("to_interviewer", "so this goes into the map", "quiet") == "to_interviewer"
+    assert apply_volume("thinking_aloud", "what goes into the map", "loud") == "thinking_aloud"
+    assert apply_volume("unclear", "so this goes into the map", None) == "unclear"
+
+
+def test_the_new_state_round_trips_and_an_old_checkpoint_loads_clean():
+    st = AddressedState(checkin_used={"a"}, checkin_last_at=50.0, question_at=60.0, answer_at=70.0, question_turns=2,
+                        silenced_ask={"text": "kya array sorted hai", "at": 80.0, "item_id": "a"})
+    back = AddressedState.from_dict(st.to_dict())
+    assert back == st and back.silenced_ask is not st.silenced_ask
+    old = AddressedState.from_dict({"checkin_used": ["a"], "checkin_at": None})
+    assert old.checkin_last_at is None and old.question_at is None and old.question_turns == 0 and old.silenced_ask is None
+    assert AddressedState.from_dict({"silenced_ask": {"at": 3}}).silenced_ask is None     # no words: nothing to answer
+
+
+def test_tuning_reads_the_settings():
+    s = SimpleNamespace(addressed_answer_window_seconds=5.0, addressed_answer_first_turn_seconds=9.0, addressed_timeout_seconds=2.0,
+                        addressed_checkin_every_seconds=0.0, addressed_silenced_ask_quiet_seconds=3.0, addressed_early_debounce_seconds=0.4)
+    assert AddressedTuning.from_settings(s) == AddressedTuning(5.0, 9.0, 2.0, 0.0, 3.0, 0.4)
+    assert AddressedTuning().early_debounce_s == 0.0 and AddressedTuning().timeout_s == ADDRESSED_TIMEOUT_S
