@@ -16,7 +16,8 @@ export function usersRouter(c: Container): Router {
       res.status(404).end();
       return;
     }
-    res.json(toUserResponse(user));
+    // Interview access is computed here (role, or the self-serve trial), so the pages never guess it from the role.
+    res.json({ ...toUserResponse(user), ...(await c.interviewAccess.view(user)) });
   });
   return r;
 }

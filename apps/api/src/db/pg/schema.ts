@@ -335,6 +335,11 @@ export const interviewSessions = pgTable(
     loopId: uuid("loop_id"),
     nodeId: varchar("node_id", { length: 64 }),
     practicePrep: jsonb("practice_prep").$type<import("../../domain/practice.js").PracticePrepSnapshot>(),
+    /** When the interviewer was last dispatched into this round's room, by any API replica: the 30 s re-dispatch guard reads it. */
+    lastDispatchAt: instant("last_dispatch_at"),
+    /** Warm-up dispatches started in the current rolling hour, and when that hour began (WARM_DISPATCHES_PER_HOUR). */
+    warmDispatchCount: integer("warm_dispatch_count").notNull().default(0),
+    warmDispatchWindowStart: instant("warm_dispatch_window_start"),
     /** This round's length (30/35/40/45), drawn at booking and kept through reschedules; null (read as 45) for sessions booked before the draw. */
     roundMinutes: integer("round_minutes"),
     /** Booking snapshot (spec §8.5): the stored values always win over a later recomputation. */

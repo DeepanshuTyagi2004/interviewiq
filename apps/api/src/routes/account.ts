@@ -62,7 +62,7 @@ export function accountRouter(c: Container): Router {
       res.status(404).end();
       return;
     }
-    res.json(toUserResponse(user));
+    res.json({ ...toUserResponse(user), ...(await c.interviewAccess.view(user)) });
   });
 
   /** "Log out of all devices" — this one included. */

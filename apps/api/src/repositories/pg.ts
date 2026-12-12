@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, ne, or, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, or, sql } from "drizzle-orm";
 import type { Database } from "../db/pg/client.js";
 import {
   authTokens,
@@ -533,6 +533,11 @@ export class PlatformConnectionRepository {
 export const EVAL_RETRY_CAP = 2;
 export const EVAL_RETRY_WINDOW_MS = 60 * 60 * 1000;
 
+/** A booking that has not started: it holds a slot and a paid prep. */
+export const OPEN_BOOKING_STATUSES = ["SCHEDULED", "PREP_QUEUED", "PREP_READY", "PREP_FAILED"] as const satisfies readonly SessionStatus[];
+/** How long after its slot an untaken booking still counts as open. */
+export const OPEN_BOOKING_GRACE_MS = 24 * 60 * 60_000;
+
 export class InterviewSessionRepository {
   constructor(private readonly db: Database) {}
 
@@ -542,20 +547,6 @@ export class InterviewSessionRepository {
       .values(row)
       .returning()
       .then((r) => r[0]!);
-  }
-
-  /**
-   * Insert unless the candidate already has a non-cancelled interview within `slotMinutes` of
-   * `row.scheduledAt` (so two interviews can never share a slot). Serialised per candidate with an
-   * advisory lock, so two parallel bookings cannot both pass the check. Returns null on a clash.
-   */
-  insertIfSlotFree(row: Insert<typeof interviewSessions>, slotMinutes: number, ignoreId?: string): Promise<InterviewSessionRow | null> {
-    return this.db.transaction(async (tx) => {
-      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${row.candidateId}))`);
-      if (await this.slotTaken(tx, row.candidateId, row.scheduledAt, slotMinutes, ignoreId)) return null;
-      const [inserted] = await tx.insert(interviewSessions).values(row).returning();
-      return inserted!;
-    });
   }
 
   /** Move a session to a new slot under the same per-candidate lock; null when the slot is taken. */
@@ -570,6 +561,129 @@ export class InterviewSessionRepository {
         .returning();
       return updated ?? null;
     });
+  }
+
+  /**
+   * Book unless the candidate already has a non-cancelled interview within `slotMinutes` of `row.scheduledAt` (so two
+   * interviews can never share a slot). Serialised per candidate with an advisory lock, so two parallel bookings cannot
+   * both pass the check; the usage caps are checked inside the same lock, so parallel bookings cannot both slip under one. `openBookings` and `trialRounds` are the caps to hold (0 or absent: not checked).
+   */
+  insertGuarded(
+    row: Insert<typeof interviewSessions>,
+    slotMinutes: number,
+    caps: { openBookings?: number; trialRounds?: number; now?: Date } = {},
+  ): Promise<{ session: InterviewSessionRow } | { refused: "slot_taken" | "open_bookings_limit" | "trial_rounds_used" }> {
+    return this.db.transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${row.candidateId}))`);
+      if (caps.trialRounds && (await this.countTrialRoundsUsed(row.candidateId, tx)) >= caps.trialRounds) return { refused: "trial_rounds_used" as const };
+      if (caps.openBookings && (await this.countOpenBookings(row.candidateId, caps.now ?? new Date(), tx)) >= caps.openBookings) {
+        return { refused: "open_bookings_limit" as const };
+      }
+      if (await this.slotTaken(tx, row.candidateId, row.scheduledAt, slotMinutes)) return { refused: "slot_taken" as const };
+      const [inserted] = await tx.insert(interviewSessions).values(row).returning();
+      return { session: inserted! };
+    });
+  }
+
+  /**
+   * Bookings that have not started and still hold a paid prep: SCHEDULED, PREP_QUEUED, PREP_READY or PREP_FAILED, with a slot
+   * ahead or passed less than a day ago (a "start now" booking stays counted for a day; a long-forgotten one does not block).
+   */
+  countOpenBookings(candidateId: string, now: Date = new Date(), db: Pick<Database, "select"> = this.db): Promise<number> {
+    return db
+      .select({ n: count() })
+      .from(interviewSessions)
+      .where(and(
+        eq(interviewSessions.candidateId, candidateId),
+        inArray(interviewSessions.status, [...OPEN_BOOKING_STATUSES]),
+        gt(interviewSessions.scheduledAt, new Date(now.getTime() - OPEN_BOOKING_GRACE_MS)),
+      ))
+      .then((r) => r[0]?.n ?? 0);
+  }
+
+  /** Trial rounds a user has used: every round that went live, plus every booking still open (a cancelled booking gives its round back). */
+  countTrialRoundsUsed(candidateId: string, db: Pick<Database, "select"> = this.db): Promise<number> {
+    return db
+      .select({ n: count() })
+      .from(interviewSessions)
+      .where(and(
+        eq(interviewSessions.candidateId, candidateId),
+        or(isNotNull(interviewSessions.liveStartedAt), inArray(interviewSessions.status, [...OPEN_BOOKING_STATUSES])),
+      ))
+      .then((r) => r[0]?.n ?? 0);
+  }
+
+  /** When each live round the candidate started at or after `since` began, oldest first (the daily cap's window). */
+  findLiveStartsSince(candidateId: string, since: Date): Promise<Date[]> {
+    return this.db
+      .select({ at: interviewSessions.liveStartedAt })
+      .from(interviewSessions)
+      .where(and(eq(interviewSessions.candidateId, candidateId), gte(interviewSessions.liveStartedAt, since)))
+      .orderBy(asc(interviewSessions.liveStartedAt))
+      .then((rows) => rows.map((r) => r.at!));
+  }
+
+  /** The latest retake date still ahead of `now` among the candidate's rounds of this JD and round type (loop or plain); null when none. */
+  findRetakeAfter(candidateId: string, jobDescriptionId: string, roundType: InterviewSessionRow["roundType"], now: Date = new Date()): Promise<Date | null> {
+    return this.db
+      .select({ at: interviewSessions.retakeAfter })
+      .from(interviewSessions)
+      .where(and(
+        eq(interviewSessions.candidateId, candidateId),
+        eq(interviewSessions.jobDescriptionId, jobDescriptionId),
+        eq(interviewSessions.roundType, roundType),
+        gt(interviewSessions.retakeAfter, now),
+      ))
+      .orderBy(desc(interviewSessions.retakeAfter))
+      .limit(1)
+      .then((rows) => rows[0]?.at ?? null);
+  }
+
+  /**
+   * Claim the right to dispatch the interviewer: stamps `lastDispatchAt` only when no dispatch was stamped in the last
+   * `debounceMs`, in one statement, so two API replicas (or a restart) never both dispatch. Returns the stamp it replaced
+   * (`{ previous }`, for `releaseDispatch`), or null when another dispatch holds the window.
+   */
+  async claimDispatch(id: string, now: Date, debounceMs: number): Promise<{ previous: Date | null } | null> {
+    const before = await this.db.select({ at: interviewSessions.lastDispatchAt }).from(interviewSessions).where(eq(interviewSessions.id, id)).then(one);
+    if (!before) return null;
+    const free = before.at === null
+      ? isNull(interviewSessions.lastDispatchAt)
+      : and(eq(interviewSessions.lastDispatchAt, before.at), lte(interviewSessions.lastDispatchAt, new Date(now.getTime() - debounceMs)));
+    const claimed = await this.db
+      .update(interviewSessions)
+      .set({ lastDispatchAt: now })
+      .where(and(eq(interviewSessions.id, id), free))
+      .returning({ id: interviewSessions.id });
+    return claimed.length > 0 ? { previous: before.at } : null;
+  }
+
+  /** Give a claim back after LiveKit refused the dispatch, so the next warm-up or resume tries again at once. */
+  async releaseDispatch(id: string, claimedAt: Date, previous: Date | null): Promise<void> {
+    await this.db
+      .update(interviewSessions)
+      .set({ lastDispatchAt: previous })
+      .where(and(eq(interviewSessions.id, id), eq(interviewSessions.lastDispatchAt, claimedAt)));
+  }
+
+  /**
+   * Count one warm-up dispatch against the session's rolling hour; false when the hour's allowance is spent.
+   * One statement, so parallel warm-ups cannot overshoot.
+   */
+  async claimWarmDispatch(id: string, now: Date, perHour: number, windowMs = 60 * 60_000): Promise<boolean> {
+    // Instants go in as ISO text with a cast: a raw Date inside a `sql` fragment is not mapped by every driver.
+    const windowOpen = sql`${new Date(now.getTime() - windowMs).toISOString()}::timestamptz`;
+    const at = sql`${now.toISOString()}::timestamptz`;
+    const expired = sql`(${interviewSessions.warmDispatchWindowStart} is null or ${interviewSessions.warmDispatchWindowStart} <= ${windowOpen})`;
+    const claimed = await this.db
+      .update(interviewSessions)
+      .set({
+        warmDispatchCount: sql`case when ${expired} then 1 else ${interviewSessions.warmDispatchCount} + 1 end`,
+        warmDispatchWindowStart: sql`case when ${expired} then ${at} else ${interviewSessions.warmDispatchWindowStart} end`,
+      })
+      .where(and(eq(interviewSessions.id, id), or(expired, lt(interviewSessions.warmDispatchCount, perHour))))
+      .returning({ id: interviewSessions.id });
+    return claimed.length > 0;
   }
 
   private async slotTaken(

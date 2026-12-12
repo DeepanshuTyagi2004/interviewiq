@@ -38,6 +38,30 @@ export const DEFAULT_AUTH_RATE_LIMITS: AuthRateLimits = {
   resendVerification: { limit: 5, windowMs: 60 * MINUTE },
 };
 
+/**
+ * Per-user limits on the interview endpoints that cost money or start work (booking and prep, the interviewer
+ * dispatch, go-live). Keys are the signed-in user's id. Generous: a person using the pages never meets them; a
+ * script or a stuck page does. The business caps (open bookings, live rounds per day) are separate and stored.
+ */
+export interface InterviewRateLimits {
+  booking: RateLimit;
+  reschedule: RateLimit;
+  prepRetry: RateLimit;
+  warm: RateLimit;
+  /** Readiness with a `sessionId` (it can start the interviewer). The page polls it every 3 s while waking. */
+  readinessWithSession: RateLimit;
+  goLive: RateLimit;
+}
+
+export const DEFAULT_INTERVIEW_RATE_LIMITS: InterviewRateLimits = {
+  booking: { limit: 20, windowMs: 60 * MINUTE },
+  reschedule: { limit: 30, windowMs: 60 * MINUTE },
+  prepRetry: { limit: 20, windowMs: 60 * MINUTE },
+  warm: { limit: 60, windowMs: 10 * MINUTE },
+  readinessWithSession: { limit: 600, windowMs: 10 * MINUTE },
+  goLive: { limit: 60, windowMs: 10 * MINUTE },
+};
+
 export class FixedWindowRateLimiter {
   /**
    * key → current window. Map iteration is insertion order and a key is re-inserted whenever it
@@ -100,6 +124,19 @@ export function createAuthRateLimiters(limits: AuthRateLimits, now?: () => numbe
 }
 
 export type AuthRateLimiters = ReturnType<typeof createAuthRateLimiters>;
+
+export function createInterviewRateLimiters(limits: InterviewRateLimits, now?: () => number) {
+  return {
+    booking: new FixedWindowRateLimiter(limits.booking, now),
+    reschedule: new FixedWindowRateLimiter(limits.reschedule, now),
+    prepRetry: new FixedWindowRateLimiter(limits.prepRetry, now),
+    warm: new FixedWindowRateLimiter(limits.warm, now),
+    readinessWithSession: new FixedWindowRateLimiter(limits.readinessWithSession, now),
+    goLive: new FixedWindowRateLimiter(limits.goLive, now),
+  };
+}
+
+export type InterviewRateLimiters = ReturnType<typeof createInterviewRateLimiters>;
 
 export class RateLimitedError extends ApiError {
   constructor(readonly retryAfterSeconds: number) {

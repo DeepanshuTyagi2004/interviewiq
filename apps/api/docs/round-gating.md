@@ -36,6 +36,31 @@ gives 14 days; `passed` and `unscorable` have no cooldown. The server enforces i
 sets no cooldown (and is retried hourly, never final). A dispute never restarts the clock: the cooldown is counted from the original evaluation time, and a flip
 to `passed` clears it.
 
+### The cooldown also holds a plain booking
+
+A loop booking is refused with 409 `round_cooldown` through the node's state. A plain (non-loop) booking of the same JD and round type
+used to go through, which made the cooldown optional. Since 2026-12-12 `InterviewSessionService.createSession` refuses it with the same
+`round_cooldown` error (and the same "you can retake this round after YYYY-MM-DD" message) while any round of that candidate, JD and
+round type, loop or plain, has a `retake_after` still ahead (`InterviewSessionRepository.findRetakeAfter`). Another round type of that
+JD, another JD and custom practice (no JD) are not held. The setting is `PLAIN_BOOKING_COOLDOWN_ENFORCED` (default `true`); the
+cooldown lengths above are unchanged.
+
+## Usage limits and the self-serve trial
+
+Separate from gating, and never part of a score, pass mark or readiness. All are settings (`config.interviews`), enforced by the
+server in `services/interviewAccess.ts`; the UI only shows the refusal.
+
+| Setting | Default | Rule | Refusal |
+| --- | --- | --- | --- |
+| `OPEN_BOOKINGS_CAP` | 5 (0 = off) | Bookings a user holds that have not started: SCHEDULED, PREP_QUEUED, PREP_READY or PREP_FAILED with a slot ahead or passed less than 24 h ago. Checked at booking, inside the booking's lock. Admins exempt. | 409 `open_bookings_limit` |
+| `LIVE_ROUNDS_PER_DAY_CAP` | 5 (0 = off) | Live rounds a user started in a rolling 24 hours. Checked only when a round goes from PREP_READY to LIVE, never on a resume. Admins exempt. | 429 `live_rounds_limit` (the message says when the next may start) |
+| `SELF_SERVE_TRIAL_ROUNDS` | 0 (off) | Above 0, a plain USER may book and take that many rounds in total without being promoted. Used = rounds that went live plus bookings still open; a booking cancelled before it started gives its round back. Rounds already booked stay usable after the last one is used. | 403 `trial_rounds_used` |
+| `WARM_DISPATCHES_PER_HOUR` | 6 (minimum 1) | Interviewer dispatches the instructions page may start for one session per rolling hour. Go-live is never limited. | `warming: false` |
+
+`LIVE_INTERVIEWER_AVAILABLE` still gates everything: with it off nobody goes live, trial or not. `GET /users/me` reports
+`canInterview` and `trialRoundsLeft` (null unless the account is a USER and the trial is on). Per-user rate limits on the same
+endpoints are in `src/http/README.md`.
+
 ## Node states and precedence
 
 `nodeStates` in `domain/process.ts`: `locked`, `available`, `booked`, `evaluating`, `passed`, `cooldown`, `completed` (legacy).
