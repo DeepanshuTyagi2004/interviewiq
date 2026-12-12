@@ -1491,7 +1491,7 @@ class InterviewRun:
             "orders": [{"kind": o.kind, "text": o.text} for o in orders],
             # A turn that keeps the problem sees neither the director's brief nor the hint ladder: both led the talker to give hint 1 inside a
             # refusal (live round 781a1f0a, turns 27-33).
-            "brief": self.brief if self.brief_for == self.conductor.position and not keeping else None, "brief_age": self.conductor.candidate_turns - getattr(self, "brief_turns", self.conductor.candidate_turns),
+            "brief": self.brief if self._brief_has_moves() and self.brief_for == self.conductor.position and not keeping else None, "brief_age": self.conductor.candidate_turns - getattr(self, "brief_turns", self.conductor.candidate_turns),
             "follow_ups": self.conductor.follow_ups.get(item.item_id, []),
             "ask": {"surface": self.ask_for_turn["surface"], "quote": self.ask_for_turn["quote"]} if self.ask_for_turn else None,
             "highlights": self._their_highlights(item),
@@ -3050,6 +3050,10 @@ class InterviewRun:
             return False
         return maybe_conduct(words) or directed_abuse(words)
 
+    def _brief_has_moves(self) -> bool:
+        """A brief the talker may be shown: one that still has its goal. A late brief leaves only a tone behind (see `_on_brief`)."""
+        return bool(self.brief) and "goal" in self.brief
+
     async def _on_brief(self, brief: Brief, meta: dict[str, Any], saved: bool = False) -> None:
         if self.conductor.away_paused():
             # Paused: the brief and its evidence are stored at once (as an unpaused run would); applying it waits until they are back.
@@ -3060,9 +3064,10 @@ class InterviewRun:
             self._brief_waiting = (brief, meta)
             return
         self._small_check_result(True)
-        asked_at = meta.get("stamp")
-        lag = self.conductor.candidate_turns - asked_at if isinstance(asked_at, int) else 0     # their turns since this run was asked for
-        if lag >= STALE_BRIEF_TURNS:
+        built_at = meta.get("stamp")
+        lag = self.conductor.candidate_turns - built_at if isinstance(built_at, int) else 0     # their turns since this brief's request was built
+        late = lag >= STALE_BRIEF_TURNS
+        if late:
             # Written before they said all that (03bc5a6f seq 115-127: a 27 s brief). Applying it first, as before, still let a stale "struggling"
             # overwrite the signal and end a problem (audit 2026-12-10): nothing that changes the plan or the signals is applied; the brief is only recorded.
             dropped = ["goal", "next_move", "problem_signal"] + [f"plan_change:{c.get('op')}" for c in brief.model_dump().get("plan_changes") or []]
@@ -3073,8 +3078,15 @@ class InterviewRun:
                 self._lag_rerun_pending = False          # a fresh brief landed (one for a part the plan has left, itself stale, does not count: no loop)
         if brief.summary:
             self.summary = brief.summary
+        if late:
+            # A late brief's own goal and move are never shown, and neither are the older brief's: that one was written even earlier, so the talker
+            # would be steered by the oldest read of all. Before, the old goal stayed up with the new tone, and a late brief was installed whole when
+            # no brief existed yet (audit section 3, 2026-12-12). Only the tone is kept; the talker goes by its orders and the conversation until
+            # the fresh run lands.
+            self.brief = {"tone": brief.tone}
         if outcome["stale"]:
-            self.brief = {**(self.brief or {}), "tone": brief.tone}
+            if not late:
+                self.brief = {**(self.brief or {}), "tone": brief.tone}
             # A brief for a part the plan had already left applied nothing (live round 781a1f0a: a 27 s brief came back for a finished part
             # and no new one followed), so ask once more for the part now current. Once per position, so a slow director cannot loop.
             # Per-run state, not checkpointed: a restarted run briefs afresh anyway.
@@ -3083,22 +3095,19 @@ class InterviewRun:
             if not same_part and not self.finishing and self._stale_rerun_for != c.position:
                 self._stale_rerun_for = c.position
                 self.director.trigger({"stale"})
+        elif late:
+            # One fresh run is asked for, whether or not a brief was showing (a late first brief used to be installed instead and no run asked).
+            if not self._lag_rerun_pending and not self.finishing:
+                self._lag_rerun_pending = True          # one re-run per stale brief; a re-run that is itself stale never asks again (no loop)
+                self.director.trigger({"turns"})
         else:
-            if lag >= STALE_BRIEF_TURNS and self.brief is not None and self.brief_for == self.conductor.position:
-                # Written before they said all that: its move would send the talker back to what they have moved past (03bc5a6f seq 115-127, a 27 s
-                # brief). The newer read stands (nothing of this brief was applied: see the lag test above); one fresh run is asked for.
-                self.brief = {**self.brief, "tone": brief.tone}
-                if not self._lag_rerun_pending and not self.finishing:
-                    self._lag_rerun_pending = True          # one re-run per stale brief; a re-run that is itself stale never asks again (no loop)
-                    self.director.trigger({"turns"})
-            else:
-                self.brief = {"for_position": brief.for_position, "goal": brief.goal, "next_move": brief.next_move.model_dump(),
-                              "tone": brief.tone, "approach": brief.approach, "approach_viable": brief.approach_viable}
-                # A change the brief itself made (a swapped problem) moved the position: it was written for the part the talker is
-                # on now, so it is shown there.
-                self.brief_for = self.conductor.position
-                # How many of their turns it has seen: the count when its run was asked for (it ages as they speak, and a slow run is dated at once).
-                self.brief_turns = asked_at if isinstance(asked_at, int) else self.conductor.candidate_turns
+            self.brief = {"for_position": brief.for_position, "goal": brief.goal, "next_move": brief.next_move.model_dump(),
+                          "tone": brief.tone, "approach": brief.approach, "approach_viable": brief.approach_viable}
+            # A change the brief itself made (a swapped problem) moved the position: it was written for the part the talker is
+            # on now, so it is shown there.
+            self.brief_for = self.conductor.position
+            # How many of their turns it has seen: the count when its request was built (it ages as they speak, and a slow run is dated at once).
+            self.brief_turns = built_at if isinstance(built_at, int) else self.conductor.candidate_turns
         # The director may open a conduct incident the talker missed, never add a second one: a repeat is the
         # talker's to flag, so one remark can't be counted twice (once by the talker, once by the director).
         if brief.conduct.concern != "none" and not self.conductor.conduct and not self._director_conduct_is_rudeness(brief):

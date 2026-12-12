@@ -74,7 +74,7 @@ Traps that have already cost a live round or a debugging day. Each one: the trap
 
 - **Trap:** applying the director's brief, then deciding whether it was too late to keep.
 - **What happens:** by then its problem signal and plan changes are already in the conductor. A stale "struggling" could still end a problem although the newer read was kept (audit 2026-12-10).
-- **Instead:** check the age first. `InterviewRun._on_brief` records a brief `STALE_BRIEF_TURNS` late and applies nothing that changes the plan or the signals.
+- **Instead:** check the age first. `InterviewRun._on_brief` records a brief `STALE_BRIEF_TURNS` late and applies nothing that changes the plan or the signals. It also takes the older brief's goal and move down (that brief is older still) and never installs a late brief because none exists. Count the age from when the request was built, not from when the run was asked for: the pacing can hold a run, and its request then holds the turns spoken meanwhile.
 
 ### Two back-off mechanisms for one failure
 

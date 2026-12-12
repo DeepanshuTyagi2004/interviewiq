@@ -5097,6 +5097,70 @@ def test_a_lagging_brief_applies_no_signal_and_no_plan_change_and_asks_for_one_r
     assert after_first == 2 and reruns == 2
 
 
+def test_a_late_brief_drops_the_older_goal_and_move_too_and_keeps_only_its_tone_and_summary():
+    """(audit section 3, 2026-12-12) A late brief left the OLDER brief's goal and move showing (with the new tone): the oldest read of all steered the talker."""
+    from app.interviewer.brief import Brief
+
+    async def go():
+        run, deps, _ = make([], briefs=[{"for_position": 99, "goal": "again"}] * 3)
+        await run.start(None)
+        await run.director.idle()
+        run.conductor.candidate_turns += 3
+        run.brief, run.brief_for = {"goal": "older", "next_move": {"action": "probe", "detail": "the old thing"}, "tone": "neutral"}, run.conductor.position
+        body = {"for_position": run.conductor.position, "goal": "late", "next_move": {"action": "probe", "detail": "late thing"},
+                "tone": "warmer", "summary": "They moved to a heap."}
+        await run._on_brief(Brief.model_validate(body), {"triggers": ["turns"], "stamp": 0})
+        view, kept = run._view([], []), dict(run.brief)
+        await run.director.idle()
+        return run, deps, view, kept
+
+    run, deps, view, kept = asyncio.run(go())
+    assert kept == {"tone": "warmer"} and run.summary == "They moved to a heap."
+    assert view["brief"] is None                                     # neither the late goal nor the older one reaches the talker
+    lagging = [b for b in deps.store.briefs if "outcome" in b and b["outcome"].get("lagging")]
+    assert lagging and lagging[0]["outcome"]["applied"] == []
+
+
+def test_a_late_first_brief_is_not_installed_just_because_none_exists_and_one_fresh_run_is_asked():
+    """(audit section 3, 2026-12-12) With no brief showing, a late one was installed whole (goal and move) and no fresh run was asked for."""
+    from app.interviewer.brief import Brief
+
+    async def go():
+        run, deps, _ = make([], briefs=[{"for_position": 99, "goal": "again"}] * 3)
+        await run.start(None)
+        await run.director.idle()
+        run.conductor.candidate_turns += 2
+        run.brief, run.brief_for = None, None
+        before = len(deps.director_chat.calls)
+        body = {"for_position": run.conductor.position, "goal": "late", "next_move": {"action": "probe", "detail": "late thing"}, "tone": "warm"}
+        await run._on_brief(Brief.model_validate(body), {"triggers": ["turns"], "stamp": 0})
+        view = run._view([], [])
+        asked = run._lag_rerun_pending
+        await run.director.idle()
+        return run, view, asked, len(deps.director_chat.calls) - before
+
+    run, view, asked, reruns = asyncio.run(go())
+    assert view["brief"] is None and asked is True and reruns >= 1
+
+
+def test_a_brief_one_turn_old_is_still_installed_and_shown_with_its_age():
+    """The negative: one candidate turn of lag is under STALE_BRIEF_TURNS, so the brief is applied and shown (dated for the talker)."""
+    from app.interviewer.brief import Brief
+
+    async def go():
+        run, deps, _ = make([], briefs=[{"for_position": 99, "goal": "again"}] * 3)
+        await run.start(None)
+        await run.director.idle()
+        run.conductor.candidate_turns += 1
+        body = {"for_position": run.conductor.position, "goal": "fresh enough", "next_move": {"action": "probe", "detail": "this"}, "tone": "warm"}
+        await run._on_brief(Brief.model_validate(body), {"triggers": ["turns"], "stamp": run.conductor.candidate_turns - 1})
+        return run, run._view([], [])
+
+    run, view = asyncio.run(go())
+    assert view["brief"]["goal"] == "fresh enough" and view["brief_age"] == 1
+    assert run._lag_rerun_pending is False
+
+
 def test_a_turn_record_that_fails_to_store_is_tried_once_more():
     class FlakyStore(MemoryStore):
         fails = 1
