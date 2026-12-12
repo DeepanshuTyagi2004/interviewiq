@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 from typing import Any
 
 from app.interviewer.brief import BRIEF_SCHEMA
@@ -395,6 +396,70 @@ def _deep_dive_pool(blueprint: dict[str, Any], personal: dict[str, Any], focus: 
     return lines
 
 
+# How much of a design, LLD, behavioural or hiring-manager answer key the talker reads (2026-12-12): enough to judge what it hears and to pick
+# the next probe, bounded so one question's notes stay small. The director and the graders read the whole key. PRODUCT IP DRAFT (the labels).
+KEY_VIEW_ITEMS = 6
+KEY_VIEW_CHARS = 220
+
+
+def _kv(text: Any, limit: int = KEY_VIEW_CHARS) -> str:
+    flat = re.sub(r"\s+", " ", str(text or "")).strip()
+    return flat if len(flat) <= limit else flat[: limit - 1].rstrip() + "…"
+
+
+def key_view_lines(key: dict[str, Any]) -> list[str]:
+    """The lines of a non-DSA answer key (`{"base": bank fields, "must_cover": [...], ...}`, blueprint/answer_keys._extras_key) the talker
+    reads under "Answer key (for judging only; never reveal)": the expected design and trade-offs of a design round, the expected classes
+    of an LLD round, the STAR guide and probes of a behavioural or hiring-manager question. A DSA key has neither field and adds nothing.
+    Every list is capped at KEY_VIEW_ITEMS and every text at KEY_VIEW_CHARS."""
+    base = key.get("base") if isinstance(key.get("base"), dict) else {}
+    lines: list[str] = []
+
+    def texts(value: Any) -> list[str]:
+        return [_kv(v) for v in (value if isinstance(value, list) else []) if isinstance(v, str) and v.strip()][:KEY_VIEW_ITEMS]
+
+    must = texts(key.get("must_cover"))
+    if must:
+        lines.append("  Must cover: " + "; ".join(must))
+    design = base.get("expected_design") if isinstance(base.get("expected_design"), dict) else {}
+    for c in [c for c in design.get("components") or [] if isinstance(c, dict) and c.get("name")][:KEY_VIEW_ITEMS]:
+        lines.append(f"  Expected component: {_kv(c['name'], 60)}: {_kv(c.get('purpose'))}")
+    for c in [c for c in design.get("classes") or [] if isinstance(c, dict) and c.get("name")][:KEY_VIEW_ITEMS]:
+        methods = ", ".join(_kv(m, 60) for m in (c.get("key_methods") or [])[:4] if isinstance(m, str))
+        lines.append(f"  Expected class: {_kv(c['name'], 60)}: {_kv(c.get('responsibilities'))}" + (f" (methods: {methods})" if methods else ""))
+    lines += [f"  Expected relationship: {r}" for r in texts(design.get("relationships"))]
+    if texts(design.get("patterns")):
+        lines.append("  Patterns that fit (never name one first): " + ", ".join(_kv(p, 60) for p in texts(design.get("patterns"))))
+    if isinstance(design.get("data_model"), str) and design["data_model"].strip():
+        lines.append(f"  Expected data model: {_kv(design['data_model'])}")
+    if isinstance(design.get("data_flow"), str) and design["data_flow"].strip():
+        lines.append(f"  Expected flow: {_kv(design['data_flow'])}")
+    api = texts(design.get("api_sketch")) or texts(base.get("sample_api"))
+    if api:
+        lines.append("  Expected API: " + "; ".join(_kv(a, 90) for a in api))
+    for t in [t for t in base.get("trade_offs") or [] if isinstance(t, dict) and t.get("decision")][:KEY_VIEW_ITEMS]:
+        options = " / ".join(_kv(o, 50) for o in (t.get("options") or [])[:4] if isinstance(o, str))
+        lines.append(f"  Trade-off: {_kv(t['decision'], 90)}" + (f" ({options})" if options else "") + f" → {_kv(t.get('recommendation'))}")
+    lines += [f"  Deep dive worth probing: {d}" for d in texts(base.get("deep_dives"))]
+    if base.get("competency"):
+        lines.append(f"  Competency being judged: {_kv(base['competency'], 90)}")
+    if base.get("principle"):
+        lines.append(f"  Principle it maps to (for judging; say it aloud only as your rules allow): {_kv(base['principle'], 90)}")
+    star = base.get("star_guide") if isinstance(base.get("star_guide"), dict) else {}
+    parts = [f"{name}: {_kv(star[name], 160)}" for name in ("situation", "task", "action", "result") if star.get(name)]
+    if parts:
+        lines.append("  A strong story has: " + "; ".join(parts))
+    if base.get("strong_answer_summary"):
+        lines.append(f"  A strong answer: {_kv(base['strong_answer_summary'], 320)}")
+    if base.get("weak_answer_summary"):
+        lines.append(f"  A weak answer: {_kv(base['weak_answer_summary'])}")
+    lines += [f"  Probe for what their answer leaves out (ask it in your own words, one per turn): {q}" for q in texts(base.get("follow_up_probes"))]
+    if base.get("deep_dive_guidance"):
+        lines.append(f"  Deep-dive guidance: {_kv(base['deep_dive_guidance'])}")
+    lines += [f"  Red flag: {r}" for r in texts(base.get("red_flags"))]
+    return lines
+
+
 def item_details(blueprint: dict[str, Any], item: dict[str, Any]) -> str:
     if item["kind"] == "phase":
         return "\n".join(_phase_details(blueprint, item["phase"], item.get("style"), item.get("next_phase"), bool(item.get("outline_said")),
@@ -456,6 +521,7 @@ def item_details(blueprint: dict[str, Any], item: dict[str, Any]) -> str:
     lines.append("A good answer must show: " + "; ".join((slot.get("expectations") or {}).get("must_show", [])))
     lines.append("Answer key (for judging only; never reveal):")
     lines += [f"  Approach {a['name']}: {a['idea']} ({a['time_complexity']} time, {a['space_complexity']} space)" for a in key.get("approaches", [])]
+    lines += key_view_lines(key)
     if item.get("codes", True):
         lines.append("  When you ask them to test or trace: choose the input from the edge cases and wrong paths above, the one their code is most likely to fail.")
     if key.get("complexity_target"):

@@ -83,6 +83,22 @@ _STEM_WORD = re.compile(r"[a-z]{6,}")
 _GENERIC_STEMS = frozenset({"optima", "strate", "global", "theref", "proble", "allows", "yields", "equals", "linear", "better", "should"})
 
 
+# Words too ordinary in a design conversation to count as naming the expected design ("service", "database", "manager").
+_DESIGN_GENERIC_STEMS = frozenset({"servic", "system", "manage", "contro", "handle", "reques", "respon", "client", "server", "storag", "databa",
+                                   "object", "entity", "entiti", "module", "compon", "interf", "class", "classe", "method", "applic", "balanc"})
+
+
+def design_names(key: dict[str, Any]) -> set[str]:
+    """Stems of the names in a design or LLD key's expected design (`key["base"]["expected_design"]`: its components, classes and patterns).
+    The talker reads them to judge an answer (prompts.key_view_lines); saying two the candidate has not named gives the design away."""
+    base = key.get("base") if isinstance(key.get("base"), dict) else {}
+    design = base.get("expected_design") if isinstance(base.get("expected_design"), dict) else {}
+    names = [str(c.get("name") or "") for kind in ("components", "classes") for c in design.get(kind) or [] if isinstance(c, dict)]
+    names += [str(p) for p in design.get("patterns") or [] if isinstance(p, str)]
+    spaced = " ".join(re.sub(r"(?<=[a-z])(?=[A-Z])", " ", n) for n in names)       # "PaymentProcessor" is said "payment processor"
+    return _stems(spaced) - _DESIGN_GENERIC_STEMS
+
+
 _NUMBER_WORDS = {"1": "one", "2": "two", "3": "three", "4": "four", "5": "five", "6": "six", "7": "seven", "8": "eight", "9": "nine", "10": "ten"}
 
 
@@ -186,6 +202,9 @@ class LeakGuard:
                                                            content.get("output_format") or ""))
             self.facts[sid] = " ".join([self.visible[sid], *(str(x) for x in slot.get("follow_ups") or []), *(str(x) for x in slot.get("probes") or []),
                                         *(f"{c.get('question') or ''} {c.get('answer') or ''}" for c in (slot.get("ask") or {}).get("clarifications") or [])])
+            # The expected design of a design or LLD question (2026-12-12: the talker now reads it): its component, class and pattern names count as
+            # insight words, except those the statement, a follow-up, a probe or a clarification already uses (the interviewer is told to say those).
+            self.insights[sid] |= design_names(key) - _stems(self.facts[sid]) - _stems(shown_text) - _GENERIC_STEMS
             self.ladders[sid] = [(int(h.get("step") or 0), _stems(h.get("hint") or "")) for h in slot.get("hint_ladder") or []]
             self.statements[sid] = _word_grams(content.get("statement") or content.get("question") or "") \
                 | _word_grams(strip_preamble((slot.get("ask") or {}).get("opening") or ""))
