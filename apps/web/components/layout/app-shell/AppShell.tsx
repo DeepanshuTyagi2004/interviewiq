@@ -85,6 +85,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     return () => cancelAnimationFrame(id);
   }, []);
   // A page change closes the phone sheet.
+  // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => setSheetOpen(false), [pathname]);
 
   const groups = useMemo(() => navGroupsFor(isAdmin), [isAdmin]);
