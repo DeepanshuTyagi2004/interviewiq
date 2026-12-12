@@ -593,6 +593,9 @@ def state_block(view: dict[str, Any]) -> str:
         lines.append(view["activity"])
     if view.get("summary"):
         lines += ["## Earlier in the interview", view["summary"]]
+    if view.get("answers"):
+        # Built by code from the messages that left the history (digest.render_answers), header included: last, so it changes least often.
+        lines.append(view["answers"])
     return "\n".join(lines)
 
 

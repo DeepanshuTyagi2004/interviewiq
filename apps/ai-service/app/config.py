@@ -231,6 +231,9 @@ class Settings(BaseSettings):
     # wait made every follow-up there a beat late, and the short one answers a pause in the middle of a story. The problem wait above is then only
     # for a coding, LLD or system design problem. 0 = no middle value (the two settings above only, as before 2026-12-12).
     interviewer_endpointing_talk_delay_seconds: float = Field(1.0, alias="INTERVIEWER_ENDPOINTING_TALK_DELAY_SECONDS", ge=0)
+    # How many of the candidate's earlier answers (question and answer pairs older than the talker's history) its prompt carries, built by code with
+    # no model call (interviewer/digest.py, the answers digest). 0 = none: older answers reach the talker only through the director's summary.
+    interviewer_answers_digest_max: int = Field(10, alias="INTERVIEWER_ANSWERS_DIGEST_MAX", ge=0, le=40)
     # How the voice treats the candidate speaking over it: "adaptive" (an ML check that lets "hmm"/"okay" pass as backchannel), "vad" (plain voice
     # activity) or "auto" (the library's environment default, which is plain voice activity in a production worker). See agent.interruption_options.
     interviewer_interruption_mode: Literal["adaptive", "vad", "auto"] = Field("adaptive", alias="INTERVIEWER_INTERRUPTION_MODE")

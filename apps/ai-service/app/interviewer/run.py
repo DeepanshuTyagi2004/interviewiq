@@ -20,14 +20,14 @@ from app.interviewer.activity import ActivityTracker, Utterance
 from app.interviewer.addressed import (ASK_ARMED_S, NUDGE_AFTER_S, QUICK_QUESTION, AddressedState, answers_checkin, classify_by_model, classify_by_rules,
                                        has_question_cue, has_direct_ask_cue, is_invite)
 from app.interviewer.brief import BRIEF_SCHEMA, Brief
-from app.interviewer.closing import (is_acknowledgement, asked_for_walkthrough, awaiting_answer, asks_for_help, narrating_a_walkthrough, trails_off, asks_for_constraints, asks_for_format, asks_for_hint, asks_to_explain, asks_for_simpler, _CONCLUDES, announces_coding_now, unsaid_warnings, addresses_the_candidate, announces_problem, asks_for_introduction, ends_with_goodbye, asks_for_next_problem, asks_for_questions, asks_if_right, asks_to_trace, asks_yes_no, states_assumption,
+from app.interviewer.closing import (is_acknowledgement, says_dont_know, asked_for_walkthrough, awaiting_answer, asks_for_help, narrating_a_walkthrough, trails_off, asks_for_constraints, asks_for_format, asks_for_hint, asks_to_explain, asks_for_simpler, _CONCLUDES, announces_coding_now, unsaid_warnings, addresses_the_candidate, announces_problem, asks_for_introduction, ends_with_goodbye, asks_for_next_problem, asks_for_questions, asks_if_right, asks_to_trace, asks_yes_no, states_assumption,
                                      asks_for_a_moment, asks_format_check, asks_interviewer_to_edit, asks_to_change_problem, gives_outline, grants_a_pause, makes_a_request,
                                      closes_coding_part, asks_about_a_property, is_farewell, is_line_check, leaves_the_part, matches_probe, moves_to_another_problem,
                                      needs_no_reply, promised_topic, promises_to_return, refusal_points, says_done_coding, says_starting_to_code, says_the_problem_line, starts_coding)
 from app.interviewer.change_decision import DECISION_TEMPERATURE, DECISION_TIMEOUT_S, decide_change, fallback_action
 from app.interviewer.conductor import (AWAY_LINE_WORDS_PER_S, answers, gives_evidence, HOLD_BREAKERS, ORDER_SPACING_S, SET_ASIDE_ORDERS, TIMER_ORDERS, URGENT_ORDERS,
                                        WARNING_KINDS, Conductor, Order, Rules, is_violation_line)
-from app.interviewer.digest import digest_for_utterance, digest_idle
+from app.interviewer.digest import ANSWERS_SHOWN, answer_pairs, digest_for_utterance, digest_idle, keep_answers, render_answers
 from app.interviewer.director import Director, code_changed_meaningfully, turn_carries_content
 from app.interviewer.fillers import Fillers
 from app.interviewer.guard import LeakGuard, _stems
@@ -287,6 +287,9 @@ class RunDeps:
     # The wait for long spoken answers (a behavioural question, the deep dive, their introduction, a side thread): between the two. The problem wait
     # there made every follow-up a beat late, and the short one answers a pause in the middle of a story. 0 = no middle value (the two above only).
     endpointing_talk_s: float = 1.0
+    # How many of the candidate's earlier answers (question and answer pairs that have left the talker's history) its prompt carries: digest.py, the
+    # answers digest. 0 = none (the talker then knows older answers only through the director's summary, as before 2026-12-12).
+    answers_digest_max: int = ANSWERS_SHOWN
     # The least time between two director runs, by what woke them (director.default_gap). None = no gap: tests, simulations and scripts never sleep for real
     # seconds; the worker passes `default_gap` (03bc5a6f: ~55 runs in 13 min).
     director_gap: Callable[[set[str]], float] | None = None
@@ -332,6 +335,8 @@ class InterviewRun:
         self.transcript: list[dict[str, Any]] = []
         self.seq = 0
         self.summary = ""
+        self.answers: list[dict[str, str]] = []    # what they answered to questions that have left the talker's history (digest.answer_pairs); checkpointed
+        self._answers_open = ""                    # a question that left the history while its answer had not come yet
         self.brief: dict[str, Any] | None = None
         self.brief_for: int | None = None       # the conductor position the brief was written for; it is shown only there
         self.ask: dict[str, Any] | None = None
@@ -471,7 +476,9 @@ class InterviewRun:
         if saved and saved.get("checkpoint"):
             self.conductor = Conductor.restore(self.d.blueprint, self.round_seconds, saved["checkpoint"], self.d.rules,
                                                self.d.clock, self.skills)
-            self.history = list(saved.get("history") or [])[-MAX_HISTORY:]
+            self.answers, self._answers_open = keep_answers(saved.get("answers") or [], []), str(saved.get("answers_open") or "")
+            self.history = list(saved.get("history") or [])
+            self._keep_history(MAX_HISTORY)               # what the restart drops from the history joins the answers digest first
             self.talker.said.seed(m["content"] for m in self.history if m["role"] == "assistant" and not m["content"].endswith("(interrupted)"))
             self._bind_lines()
             self.talker.seed_openers([m["content"] for m in self.history if m["role"] == "assistant"])
@@ -1194,7 +1201,7 @@ class InterviewRun:
             return
         self._cut_before_audio = False
         self.history.append({"role": "assistant", "content": text.strip() + (" (interrupted)" if interrupted else "")})
-        self.history = self.history[-MAX_HISTORY * 2:]
+        self._keep_history(MAX_HISTORY * 2)
         if self.d.addressed_mode != "off" and is_invite(text):
             # The interviewer invited questions on this item ("let me know if..."): from here only a specific ask is answered there (direct-only, 2026-10-20).
             self.addressed.direct_only_items.add(self.conductor.current().item_id)
@@ -1506,6 +1513,7 @@ class InterviewRun:
             "highlights": self._their_highlights(item),
             "code": self._code_view(code) if code else None,
             "board": self.d.workspace.board_summary, "summary": self.summary,
+            "answers": render_answers(self.answers, self.d.answers_digest_max),
             "on_screen": self._on_screen(item), "refused": refused, "activity": activity,
             "advance": dict(zip(("ok", "why"), self.conductor.can_advance())),
             "problem_left": any(i.kind == "slot" and i.status in ("pending", "active") for i in self.conductor.items),
@@ -2634,7 +2642,7 @@ class InterviewRun:
         # The conductor's own away_cap / away_overstay entries carry milliseconds; the stored ledger is in seconds like the conduct ledger's.
         cp = {**cp, "proctor": [{**e, "at": epoch_seconds(e.get("at"))} for e in cp.get("proctor") or []]}
         await self.d.store.save_checkpoint(self.session_id, {
-            "checkpoint": cp, "history": self.history[-MAX_HISTORY * 2:], "summary": self.summary,
+            "checkpoint": cp, "history": self.history[-MAX_HISTORY * 2:], "summary": self.summary, "answers": self.answers, "answers_open": self._answers_open,
             "seq": self.seq, "cut_ins": self.cut_ins[-200:], "mirror": self.d.workspace.mirror_state(), "addressed": {**self.addressed.to_dict(), "problem_shown_ago": (self.d.clock() - self._problem_shown_at) if self._problem_shown_at is not None else None},
             "updated_at": _iso()})
 
@@ -2987,8 +2995,24 @@ class InterviewRun:
     def _talker_history(self) -> list[dict[str, Any]]:
         """The history the talker sees: everything kept, trimmed by whole blocks (HISTORY_DROP oldest at once, once past HISTORY_TRIM_AT)."""
         while len(self.history) > HISTORY_TRIM_AT:
-            self.history = self.history[HISTORY_DROP:]
+            self._keep_history(len(self.history) - HISTORY_DROP)
         return self.history
+
+    def _keep_history(self, keep: int) -> None:
+        """Keep the newest `keep` history messages. What the candidate answered in the dropped ones joins the answers digest (`self.answers`), so the
+        talker can still refer back to it: before, an answer older than the history reached it only through the director's summary. A question whose
+        answer is still in the history stays open (`_answers_open`) and is paired at the next trim. The fixed warning lines are not questions put to
+        the candidate, and neither an acknowledgement nor muttering is an answer; a plain "I don't know" is kept (it is what they answered)."""
+        drop = len(self.history) - max(0, keep)
+        if drop <= 0:
+            return
+        gone = [m for m in self.history[:drop] if not (m.get("role") == "assistant" and is_violation_line(str(m.get("content") or "")))]
+        self.history = self.history[drop:]
+        try:
+            pairs, self._answers_open = answer_pairs(gone, lambda said, ask: answers(said, ask) or says_dont_know(said), self._answers_open)
+            self.answers = keep_answers(self.answers, pairs)
+        except Exception:  # noqa: BLE001 - a digest is a convenience: it never costs the round a turn
+            logger.exception("could not fold dropped history into the answers digest")
 
     def _tools_hash(self) -> str | None:
         """A short hash of the tool names the talker's first request of this turn offers: the tool list is part of the request prefix, so a menu that
