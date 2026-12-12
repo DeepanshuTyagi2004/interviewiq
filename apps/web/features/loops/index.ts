@@ -1,7 +1,7 @@
 export * from "./types";
 export * from "./hooks";
 export * from "./graph";
-export { NODE_CATEGORIES, NODE_PRESETS, filterNodePresets } from "./presets";
+export { NODE_CATEGORIES, NODE_PRESETS, filterNodePresets, presetFormatLine } from "./presets";
 export type { NodePreset } from "./presets";
 export * from "./slots";
 export * from "./readiness";

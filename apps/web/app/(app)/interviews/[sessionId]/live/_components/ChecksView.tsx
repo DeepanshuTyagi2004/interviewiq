@@ -10,10 +10,19 @@ import { clearSystemClipboard } from "@/features/interview-live/proctor/localCli
 import { requestEntireScreen, useScreenShared } from "@/features/interview-live/proctor/screenShare";
 import { useExternalDisplay } from "@/features/interview-live/proctor/useExternalDisplay";
 import { useLiveSession } from "@/features/interview-live/session/useLiveSession";
+import { INTERVIEW_ACCESS_TEXT } from "@/components/auth/InterviewAccessNote";
+import { limitError } from "@/features/loops/errors";
+import { ApiFetchError } from "@/lib/api-client/errors";
 import { RoomCentered } from "./RoomFrame";
 import { roomEyebrow, type RoomMeta } from "./roomMeta";
 
 type CheckStatus = "checking" | "pass" | "warn" | "fail";
+
+/** Why the server refused the entry (a usage limit, or no interview access), when that is the reason connecting failed. */
+export function entryRefusal(err: unknown): string | undefined {
+  if (err instanceof ApiFetchError && err.code === "interview_access_required") return INTERVIEW_ACCESS_TEXT;
+  return limitError(err) ?? undefined;
+}
 
 /** The room's layout needs a desktop-width window (spec §10). */
 export const MIN_ROOM_WIDTH = 1024;
@@ -169,10 +178,11 @@ export function ChecksView({ sessionId, meta, interviewerReady }: { sessionId: s
         // connect() resolved but session never reached connected state — treat as failure
         send({ type: "ERROR" });
       }
-    } catch {
+    } catch (err) {
       // Connection failed after checks already passed — send ERROR to move state machine
-      // from connecting to error state so the error placeholder renders.
-      send({ type: "ERROR" });
+      // from connecting to error state so the error placeholder renders. A refusal the server
+      // explained (the daily limit on live rounds, a rate limit, no access) is shown in its words.
+      send({ type: "ERROR", message: entryRefusal(err) });
     }
   }
 

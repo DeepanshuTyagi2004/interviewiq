@@ -10,11 +10,12 @@ Client-side route gates. Auth is backend-owned with an in-memory access token, s
 - `RequireAdmin({ children })`: renders an "Admins only" card for non-admins; does not redirect.
 - `OnboardingGate({ children })`: sends unfinished users to onboarding and finished users off it.
 - `INTERVIEW_ACCESS_TEXT` and `InterviewAccessNote({ className })`: the "Ask an admin for interview access" note.
+- `trialRoundsText(left)` and `TrialRoundsNote({ left, className })`: the free practice rounds left on a self-serve trial. Renders nothing when `left` is null, so nothing is promised while the trial setting is off.
 - No barrel file.
 
 ## Invariants
 
-- `RequireAuth`, `RequireAdmin`, `OnboardingGate` are `"use client"`; `InterviewAccessNote` is server-safe.
+- `RequireAuth`, `RequireAdmin`, `OnboardingGate` are `"use client"`; `InterviewAccessNote` and `TrialRoundsNote` are server-safe.
 - `RequireAdmin` expects to sit under `RequireAuth`.
 - `OnboardingGate` fails open if the `/me` request errors.
 - UI gating only; the API enforces real access.

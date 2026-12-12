@@ -54,7 +54,7 @@ export function LiveView({ sessionId, meta, reconnecting = false }: { sessionId:
   return (
     <ProctorActionsProvider value={proctorActions}>
       <ActivityProvider session={session}>
-        <WorkspaceProvider session={session}>
+        <WorkspaceProvider session={session} roundType={meta?.roundType}>
           <div className="flex h-full min-h-0 w-full flex-col">
             <RoomHeader meta={meta} ledger={proctor.ledger} cameraFlags={camera.status === 'unavailable' ? undefined : camera.flags.length} />
             {reconnecting ? (

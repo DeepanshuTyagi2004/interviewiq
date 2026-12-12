@@ -18,6 +18,29 @@ export type NodePreset = PresetDetails & (
   | { kind: "info"; note: string }
 );
 
+/** The interviewer formats a round can run as: one per round type. A preset's `type` is its format. */
+const FORMAT_NAMES: Record<RoundType, string> = {
+  dsa: "coding (DSA)",
+  "system-design": "system design",
+  lld: "low-level design",
+  behavioural: "behavioural",
+  "hiring-manager": "hiring manager",
+};
+
+/** Presets that are an interviewer format of their own, chosen from the round's name and description. */
+const OWN_FORMAT = /machine coding/i;
+
+/**
+ * One honest line for a preset card: the interviewer format the round runs as. The catalogue has many
+ * specialist exercises (a language, a framework, a data topic) and only a few interviewer formats, so
+ * the card says which one conducts it. Null for a reference step, and for a preset that is a format of
+ * its own (machine coding), where the name already says it.
+ */
+export function presetFormatLine(preset: NodePreset): string | null {
+  if (preset.kind !== "round" || OWN_FORMAT.test(preset.label)) return null;
+  return `Runs as a ${FORMAT_NAMES[preset.type]} interview`;
+}
+
 export const NODE_CATEGORIES: readonly { id: string; label: string; description: string }[] = [
   { id: "coding", label: "Coding foundations & algorithms", description: "Problem solving, data structures and implementation." },
   { id: "languages", label: "Programming languages", description: "Language idioms, runtimes and concurrency." },

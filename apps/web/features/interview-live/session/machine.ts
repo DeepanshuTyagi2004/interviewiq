@@ -4,20 +4,22 @@ export type LiveState = 'prejoin' | 'checks' | 'connecting' | 'live' | 'reconnec
 export type LiveEvent =
   | { type: 'START_CHECKS' } | { type: 'CHECKS_PASSED' } | { type: 'CHECKS_FAILED' }
   | { type: 'CONNECTED' } | { type: 'RECONNECTING' } | { type: 'RECONNECTED' }
-  | { type: 'END' } | { type: 'ENDED'; reason: EndReason; message?: string } | { type: 'ERROR' }
-export interface LiveContext { endedReason: EndReason | null; endedMessage: string | null }
+  | { type: 'END' } | { type: 'ENDED'; reason: EndReason; message?: string }
+  /** `message`: why the server refused the entry (a usage limit, no access), when it said so. */
+  | { type: 'ERROR'; message?: string }
+export interface LiveContext { endedReason: EndReason | null; endedMessage: string | null; errorMessage: string | null }
 
 export function initialMachine(): { state: LiveState; ctx: LiveContext } {
-  return { state: 'prejoin', ctx: { endedReason: null, endedMessage: null } }
+  return { state: 'prejoin', ctx: { endedReason: null, endedMessage: null, errorMessage: null } }
 }
 
 /** The round never pauses (spec §7): proctoring counts and warns while the interview keeps running. */
 export function transition(state: LiveState, ctx: LiveContext, event: LiveEvent): { state: LiveState; ctx: LiveContext } {
   if (state === 'ended') return { state, ctx }
-  if (event.type === 'ERROR') return { state: 'error', ctx }
+  if (event.type === 'ERROR') return { state: 'error', ctx: { ...ctx, errorMessage: event.message ?? null } }
   const end = (e: Extract<LiveEvent, { type: 'ENDED' }>) => ({
     state: 'ended' as const,
-    ctx: { endedReason: e.reason, endedMessage: e.message ?? null },
+    ctx: { ...ctx, endedReason: e.reason, endedMessage: e.message ?? null },
   })
   switch (state) {
     case 'prejoin':

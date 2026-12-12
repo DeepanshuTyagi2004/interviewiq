@@ -54,7 +54,7 @@ function notReadyNote(status: SessionStatus | undefined): string {
 }
 
 export function LiveInterviewInner({ sessionId, meta }: { sessionId: string; meta?: RoomMeta }) {
-  const { state } = useLiveSession();
+  const { state, ctx } = useLiveSession();
   const router = useRouter();
   // Poll readiness through the whole entered flow: it wakes sleeping dev services and, every 4 minutes once ready, keeps them awake for the round.
   // While the candidate reads the instructions and runs the checks it is also the warm-up: a worker that is down is started for this round and
@@ -102,8 +102,7 @@ export function LiveInterviewInner({ sessionId, meta }: { sessionId: string; met
           <RoomCentered className="items-center text-center">
             <p className="m-0 text-[13px] text-ink-3">{roomEyebrow(meta)}</p>
             <p className="m-0 max-w-md text-[15px] leading-[1.5] text-ink-2">
-              Something went wrong connecting to your interview. You can try again from the
-              interviews list.
+              {ctx?.errorMessage ?? "Something went wrong connecting to your interview. You can try again from the interviews list."}
             </p>
             <Button
               className="h-10 px-5 text-[13.5px]"
