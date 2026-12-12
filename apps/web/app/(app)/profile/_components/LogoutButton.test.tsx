@@ -27,7 +27,7 @@ describe("LogoutButton", () => {
     render(<LogoutButton />);
 
     const button = screen.getByRole("button", { name: "Log out" });
-    expect(button).toHaveClass("w-full", "border", "rounded-[14px]");
+    expect(button).toHaveClass("w-full", "rounded-full", "shadow-ring");
     expect(button).not.toHaveClass("underline");
     expect(button.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
   });

@@ -35,6 +35,17 @@ function renderShell() {
 
 describe("AppShell", () => {
   beforeEach(() => {
+    // The shared setup answers every media query with "no match" (a phone); these tests are about the desktop sidebar.
+    vi.spyOn(window, "matchMedia").mockImplementation((query: string) => ({
+      matches: true,
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
     window.localStorage.clear();
     currentUser.value = {
       user: { name: "Aarav Sharma", email: "a@x.dev", hasPassword: false, emailVerified: true },
