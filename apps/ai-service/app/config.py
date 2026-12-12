@@ -206,6 +206,21 @@ class Settings(BaseSettings):
     interviewer_warm_up: bool = Field(True, alias="INTERVIEWER_WARM_UP")
     # Is the candidate talking to the interviewer? off = today's behaviour; shadow = classify and record only; on = act on it (decided 2026-10-19).
     addressed_check: Literal["off", "shadow", "on"] = Field("on", alias="ADDRESSED_CHECK")
+    # The addressed check's judgement calls (audit 2026-12-12, section 2; app/interviewer/addressed.py). Words count as the answer to the interviewer's
+    # question only within the window of it (or of their first answer to it), or as the first thing said after it within the longer bound, or when they
+    # share content words with it; outside that the other rules and the model decide.
+    addressed_answer_window_seconds: float = Field(20.0, alias="ADDRESSED_ANSWER_WINDOW_SECONDS", ge=0)
+    addressed_answer_first_turn_seconds: float = Field(60.0, alias="ADDRESSED_ANSWER_FIRST_TURN_SECONDS", ge=0)
+    # The one model check's budget (it was 0.8 s at the end of the turn and 1.2 s for the early check). On a timeout the interviewer stays silent while
+    # the candidate's code is changing and replies otherwise.
+    addressed_timeout_seconds: float = Field(1.2, alias="ADDRESSED_TIMEOUT_SECONDS", gt=0)
+    # "Is that one for me?" may be asked again on the same problem after this long (it was once per problem). 0 = once per problem.
+    addressed_checkin_every_seconds: float = Field(180.0, alias="ADDRESSED_CHECKIN_EVERY_SECONDS", ge=0)
+    # A question-shaped turn that was met with silence is answered after this much quiet (no speech, no typing). 0 = only when they repeat it.
+    addressed_silenced_ask_quiet_seconds: float = Field(6.0, alias="ADDRESSED_SILENCED_ASK_QUIET_SECONDS", ge=0)
+    # The early model check waits this long for another final transcript segment before it is sent (cost: a turn in several segments pays for one
+    # call, not one per segment). The end of the turn sends it at once. 0 = send on every segment, as before.
+    addressed_early_debounce_seconds: float = Field(0.3, alias="ADDRESSED_EARLY_DEBOUNCE_SECONDS", ge=0)
     interviewer_stt_keyterms: bool = Field(True, alias="INTERVIEWER_STT_KEYTERMS")      # nova-3 keyterm prompting from the resume, company and names
     # Speech-to-text provider (decided 2026-10-18): "sarvam" (saaras:v3-realtime over the realtime WebSocket) or "deepgram" (nova-3). Sarvam's realtime
     # model takes the keyterms as a plain-text `prompt` hint; its latency profile is fast, balanced or simulated; the silence that ends a turn on its

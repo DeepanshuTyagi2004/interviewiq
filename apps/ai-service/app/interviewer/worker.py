@@ -20,6 +20,7 @@ from app.config import Settings, get_settings
 from app.db import mongo
 from app.interviewer import lifecycle
 from app.interviewer.heartbeat import start_heartbeat
+from app.interviewer.addressed import AddressedTuning
 from app.interviewer.agent import (InterviewerAgent, LiveKitSpeaker, PlaceholderLLM, build_turn_handling, watch_turn_detector,
                                    wire_session_events)
 from app.interviewer.api_client import ApiClient
@@ -314,7 +315,7 @@ async def entrypoint(ctx: JobContext) -> None:
         run = InterviewRun(RunDeps(blueprint=blueprint, context=context, talker_chat=talker, director_chat=director,
                                    workspace=bridge, api=api, store=store, first_token_timeout_s=hedge_s,
                                    fallback_chat=talker_fallback, pacing=pacing,
-                                   addressed_mode=settings.addressed_check,
+                                   addressed_mode=settings.addressed_check, addressed=AddressedTuning.from_settings(settings),
                                    endpointing_conversation_s=settings.interviewer_endpointing_min_delay_seconds,
                                    endpointing_problem_s=settings.interviewer_endpointing_problem_delay_seconds,
                                    director_gap=default_gap))
