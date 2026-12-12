@@ -29,7 +29,7 @@ speech-to-text (Sarvam realtime or Deepgram)             worker.build_stt
    |     resets the dead-STT count; if the rules cannot place the words,
    |     starts the model addressed check early (_start_early_addressed, 1.2 s)
    v
-turn detector + endpointing wait (0.5 s talk, 1.5 s on a problem)   agent.build_turn_handling, run._sync_endpointing
+turn detector + endpointing wait (0.5 s quick parts, 1.0 s long answers, 1.5 s working a problem)   agent.build_turn_handling, run._sync_endpointing
    |
    v
 InterviewerAgent.on_user_turn_completed --> InterviewRun.on_user_text

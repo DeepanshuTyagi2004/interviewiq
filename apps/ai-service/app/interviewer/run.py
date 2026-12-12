@@ -140,6 +140,10 @@ STT_DEAD_AFTER_S = 45.0
 PLAYOUT_WAIT_S = 8.0               # finish() waits this long for the voice to finish playing; a hung wait must never stop the round from being recorded
 APPEND_RETRY_S = 0.5               # a turn record that failed to store is tried once more after this long
 ENDPOINT_TRIES = 3                 # a failing endpointing change is tried this many times for one target, then left alone until the target changes
+# Parts whose answers are long spoken ones: they get the talk wait (RunDeps.endpointing_talk_s), not the short conversation wait. The quick parts
+# (greeting, small talk, framing, their questions, the wrap-up) are every other phase.
+TALK_WAIT_PHASES = frozenset({"candidate_intro", "deep_dive"})
+TALK_WAIT_KINDS = frozenset({"thread", "filler"})
 SMALL_CHECK_FAILURES = 2           # the director and the small model checks stop calling a failing provider after this many failures in a row
 SMALL_CHECK_BACKOFF_S = 45.0       # ...for this long (a billing or key failure: for the rest of the round)
 OWED_SILENT_RETRIES = 2            # a reply to an owed answer that said nothing is retried by the dead-air path this many times, then let go
@@ -280,6 +284,9 @@ class RunDeps:
     # the longer one applies. 0 for the problem wait turns the switch off (the session's own wait stays).
     endpointing_conversation_s: float = 0.5
     endpointing_problem_s: float = 1.5
+    # The wait for long spoken answers (a behavioural question, the deep dive, their introduction, a side thread): between the two. The problem wait
+    # there made every follow-up a beat late, and the short one answers a pause in the middle of a story. 0 = no middle value (the two above only).
+    endpointing_talk_s: float = 1.0
     # The least time between two director runs, by what woke them (director.default_gap). None = no gap: tests, simulations and scripts never sleep for real
     # seconds; the worker passes `default_gap` (03bc5a6f: ~55 runs in 13 min).
     director_gap: Callable[[set[str]], float] | None = None
@@ -2724,15 +2731,32 @@ class InterviewRun:
             return not self._specific_ask(self._addr_ctx)
         return self._addr_ctx.get("result") in ("reading_problem", "thinking_aloud")
 
+    def _endpointing_wait(self) -> float:
+        """The short endpointing wait for the part we are in, by what the candidate is doing there (audit 2026-12-12):
+        the problem wait only while they code or draw (a coding, LLD or system design problem: they think aloud and pause mid-sentence), the talk wait
+        for long spoken answers (a behavioural question, the deep dive, their introduction, a side thread, a filler question), and the conversation
+        wait for the quick parts (greeting, small talk, framing, their questions, the wrap-up). A talk wait of 0 keeps the old two-way rule: the
+        problem wait on every problem or question slot and the conversation wait elsewhere."""
+        item = self.conductor.current()
+        talk = self.d.endpointing_talk_s
+        if item.kind == "slot":
+            if talk <= 0 or layout_for(self.d.blueprint, item) == "work":
+                return self.d.endpointing_problem_s
+            return talk
+        if talk > 0 and (item.kind in TALK_WAIT_KINDS or item.phase in TALK_WAIT_PHASES):
+            return talk
+        return self.d.endpointing_conversation_s
+
     def _sync_endpointing(self) -> None:
-        """Hand the voice session the short endpointing wait for the part we are in: longer while a problem is current (they think aloud and pause
-        mid-sentence, and a reply started on such a pause is cut by their next word: 03bc5a6f turns 72, 74, 76, 112, 117, 123), the short one in
-        conversation. livekit-agents 1.8.7 changes it live (`AgentSession.update_options`, wrapped by the speaker); a speaker without it, or a
-        setting of 0 for the problem wait, leaves the session's own wait alone."""
+        """Hand the voice session the short endpointing wait for the part we are in (`_endpointing_wait`): longest while they work on a problem (they
+        think aloud and pause mid-sentence, and a reply started on such a pause is cut by their next word: 03bc5a6f turns 72, 74, 76, 112, 117, 123),
+        a middle one for long spoken answers, the short one in quick conversation. livekit-agents 1.8.7 changes it live
+        (`AgentSession.update_options`, wrapped by the speaker); a speaker without it, or a setting of 0 for the problem wait, leaves the session's
+        own wait alone."""
         setter = getattr(self.speaker, "set_endpointing_min_delay", None) if self.speaker is not None else None
         if setter is None or self.d.endpointing_problem_s <= 0:
             return
-        wait = self.d.endpointing_problem_s if self.conductor.current().kind == "slot" else self.d.endpointing_conversation_s
+        wait = self._endpointing_wait()
         if wait <= 0 or wait == self._endpointing_s:
             return
         if wait != self._endpoint_target:

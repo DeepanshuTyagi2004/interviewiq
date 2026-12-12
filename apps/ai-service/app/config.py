@@ -227,6 +227,10 @@ class Settings(BaseSettings):
     # reply started on that pause was cut by their next word ten times in live round 03bc5a6f. The conversation parts (greeting, small talk, intro,
     # questions) keep the setting above. 0 = no phase switch (the setting above applies throughout). The run changes it live (agent.LiveKitSpeaker).
     interviewer_endpointing_problem_delay_seconds: float = Field(1.5, alias="INTERVIEWER_ENDPOINTING_PROBLEM_DELAY_SECONDS", ge=0)
+    # Long spoken answers (a behavioural question, the deep dive, the candidate's introduction, a side thread) get a wait between the two: the problem
+    # wait made every follow-up there a beat late, and the short one answers a pause in the middle of a story. The problem wait above is then only
+    # for a coding, LLD or system design problem. 0 = no middle value (the two settings above only, as before 2026-12-12).
+    interviewer_endpointing_talk_delay_seconds: float = Field(1.0, alias="INTERVIEWER_ENDPOINTING_TALK_DELAY_SECONDS", ge=0)
     # How the voice treats the candidate speaking over it: "adaptive" (an ML check that lets "hmm"/"okay" pass as backchannel), "vad" (plain voice
     # activity) or "auto" (the library's environment default, which is plain voice activity in a production worker). See agent.interruption_options.
     interviewer_interruption_mode: Literal["adaptive", "vad", "auto"] = Field("adaptive", alias="INTERVIEWER_INTERRUPTION_MODE")
