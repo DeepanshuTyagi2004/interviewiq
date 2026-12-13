@@ -11,7 +11,7 @@ Process list and node-graph editor.
 ## Invariants
 
 - Levels use the shared engineering-level enum.
-- Round nodes come from `features/loops/presets`.
+- Round nodes come from `features/loops/presets`. Each round card in `NodePalette` shows which interviewer format it runs as (`presetFormatLine`).
 
 ## Side Effects
 

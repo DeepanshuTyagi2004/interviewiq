@@ -25,6 +25,8 @@ export function useSidebarCollapsed(): [collapsed: boolean, setCollapsed: (v: bo
   const [collapsed, set] = useState(false);
 
   useEffect(() => {
+    // Storage is read after mount so the server and first client render match.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     set(read());
   }, []);
 

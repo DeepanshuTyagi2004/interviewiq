@@ -25,8 +25,12 @@ import { KindPill, LoopStatusPill } from "./loopUi";
 
 const MOVABLE = new Set(["SCHEDULED", "PREP_READY", "PREP_FAILED"]);
 
-/** `/loops/[loopId]`: one track's flow with per-round state, booking, and its interviews. */
-export function LoopDetail({ loopId }: { loopId: string }) {
+/**
+ * `/loops/[loopId]`: one track's flow with per-round state, booking, and its interviews.
+ * `bookNodeId` (from `?book=`) opens the booking dialog on that round once, and only while the
+ * server says the round can be booked; a round in its cooldown just shows its date in the flow.
+ */
+export function LoopDetail({ loopId, bookNodeId }: { loopId: string; bookNodeId?: string }) {
   const loop = useLoop(loopId);
   useBreadcrumbNames({ track: loop.data?.jd ? `${loop.data.jd.companyName} · ${loop.data.jd.title}` : loop.data?.name });
   const mySessions = useMySessions();
@@ -34,6 +38,7 @@ export function LoopDetail({ loopId }: { loopId: string }) {
   const setStatus = useSetLoopStatus();
   const { cancel, pending: cancelling, confirmation: cancelConfirmation } = useCancelWithToast();
   const [booking, setBooking] = useState<string | null>(null);
+  const [linkedBookingClosed, setLinkedBookingClosed] = useState(false);
   const [moving, setMoving] = useState<string | null>(null);
   const [abandoning, setAbandoning] = useState(false);
 
@@ -59,6 +64,8 @@ export function LoopDetail({ loopId }: { loopId: string }) {
   const rows = [...l.sessions].sort((a, b) => new Date(a.scheduledAt).getTime() - new Date(b.scheduledAt).getTime());
   const movingSession = moving ? byId.get(moving) ?? null : null;
   const title = l.jd ? l.jd.title : l.name;
+  const linkedBooking =
+    bookNodeId && !linkedBookingClosed && l.status === "active" && !interviewBlocked && l.nodeStates[bookNodeId] === "available" ? bookNodeId : null;
   const sub = l.jd ? `${l.jd.companyName} · ${levelLabel(l.level ?? l.jd.level)}` : [l.level ? levelLabel(l.level) : "Choose a level", "Standalone practice"].join(" · ");
 
   function change(status: "active" | "paused" | "abandoned") {
@@ -161,7 +168,7 @@ export function LoopDetail({ loopId }: { loopId: string }) {
         )}
       </section>
 
-      <BookRoundDialog loop={l} nodeId={booking} onOpenChange={(o) => { if (!o) setBooking(null); }} />
+      <BookRoundDialog loop={l} nodeId={booking ?? linkedBooking} onOpenChange={(o) => { if (!o) { setBooking(null); setLinkedBookingClosed(true); } }} />
       <RescheduleDialog session={movingSession} onOpenChange={(o) => { if (!o) setMoving(null); }} />
       {cancelConfirmation}
       <ConfirmationDialog open={abandoning} onOpenChange={setAbandoning} title="Abandon this track?" description="Its upcoming interviews will be cancelled." confirmLabel="Abandon track" destructive pending={setStatus.isPending} onConfirm={() => change("abandoned")} />

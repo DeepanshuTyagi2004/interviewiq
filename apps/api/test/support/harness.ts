@@ -14,7 +14,7 @@ import { type Database, MIGRATIONS_FOLDER } from "../../src/db/pg/client.js";
 import * as schema from "../../src/db/pg/schema.js";
 import type { UserRow } from "../../src/db/pg/schema.js";
 import type { Role } from "../../src/domain/enums.js";
-import type { AuthRateLimits } from "../../src/http/rateLimit.js";
+import type { AuthRateLimits, InterviewRateLimits } from "../../src/http/rateLimit.js";
 import { silentLogger } from "../../src/lib/logger.js";
 import { FakeFetch } from "./fakeFetch.js";
 import { FakeMailer } from "./fakeMailer.js";
@@ -42,6 +42,10 @@ export function testConfig(env: Record<string, string> = {}): Config {
     AI_SERVICE_BASE_URL: "http://ai.test",
     // Route/service suites assert the frozen v4 path; v5 is covered by its own domain/service tests.
     PROFILE_SCORING_POLICY: "v4",
+    // One test user books and goes live far more often than a real one: the usage caps are off unless a test sets them.
+    LIVE_ROUNDS_PER_DAY_CAP: "0",
+    OPEN_BOOKINGS_CAP: "0",
+    WARM_DISPATCHES_PER_HOUR: "1000000",
     ...env,
   });
 }
@@ -93,8 +97,21 @@ const TEST_AUTH_RATE_LIMITS: AuthRateLimits = {
   resendVerification: UNLIMITED,
 };
 
+/** One test user books and goes live many times over: the per-user interview limits are unlimited too unless a test sets one. */
+const TEST_INTERVIEW_RATE_LIMITS: InterviewRateLimits = {
+  booking: UNLIMITED,
+  reschedule: UNLIMITED,
+  prepRetry: UNLIMITED,
+  warm: UNLIMITED,
+  readinessWithSession: UNLIMITED,
+  goLive: UNLIMITED,
+};
+
 /** Full app wiring against PGlite + in-memory Mongo, with all outbound HTTP stubbed. */
-export async function createTestEnv(env: Record<string, string> = {}, opts: { authRateLimits?: Partial<AuthRateLimits> } = {}): Promise<TestEnv> {
+export async function createTestEnv(
+  env: Record<string, string> = {},
+  opts: { authRateLimits?: Partial<AuthRateLimits>; interviewRateLimits?: Partial<InterviewRateLimits> } = {},
+): Promise<TestEnv> {
   const pg = await createTestDb();
   const m = await createTestMongo();
   const fetch = new FakeFetch();
@@ -107,6 +124,7 @@ export async function createTestEnv(env: Record<string, string> = {}, opts: { au
     fetch: fetch.fetch,
     mailer,
     authRateLimits: { ...TEST_AUTH_RATE_LIMITS, ...opts.authRateLimits },
+    interviewRateLimits: { ...TEST_INTERVIEW_RATE_LIMITS, ...opts.interviewRateLimits },
   });
   const server = await listenOnLoopback(createApp(c));
   return {

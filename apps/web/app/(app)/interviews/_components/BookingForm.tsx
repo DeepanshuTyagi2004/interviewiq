@@ -4,7 +4,7 @@ import { isEngineeringLevel } from "@/lib/constants/engineering-levels";
 import { useState } from "react";
 import { CalendarIcon, Loader2 } from "lucide-react";
 import { toast } from "sonner";
-import { InterviewAccessNote } from "@/components/auth/InterviewAccessNote";
+import { InterviewAccessNote, TrialRoundsNote } from "@/components/auth/InterviewAccessNote";
 import { Card } from "@/components/ds";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -20,9 +20,8 @@ import { useLoops } from "@/features/loops";
 import { useCreateSession, type CreateInterviewSessionRequest, type RoundType } from "@/features/interview";
 import { levelLabel, roundLabel } from "@/features/interview/presentation";
 import { bookingError } from "@/features/loops/errors";
-
-// Bookable hourly slots (local time). Kept simple for V1 — a fixed daytime window.
-const SLOT_HOURS = [9, 10, 11, 12, 13, 14, 15, 16, 17, 18];
+// The same hourly window (07:00 to 23:00, local time) the track booking dialog offers.
+import { SLOT_HOURS } from "@/features/loops/slots";
 
 // Day chips cover the coming week; anything further out goes through the calendar.
 const DAY_CHIPS = 7;
@@ -113,7 +112,7 @@ export function BookingForm({ initialJobDescriptionId, initialRoundType }: Booki
   const { data: jds, isLoading: jdsLoading } = useJds();
   const loops = useLoops();
   const create = useCreateSession();
-  const { canInterview, interviewBlocked } = useCurrentUser();
+  const { canInterview, interviewBlocked, trialRoundsLeft } = useCurrentUser();
 
   const [mode, setMode] = useState<BookingMode>("now");
   // Hundreds of practice templates would bury the researched roles: they are opt-in in the list.
@@ -330,7 +329,7 @@ export function BookingForm({ initialJobDescriptionId, initialRoundType }: Booki
             <FieldLabel id="booking-time" hint={`Local time · ${Intl.DateTimeFormat().resolvedOptions().timeZone}`}>
               Time
             </FieldLabel>
-            <div role="group" aria-labelledby="booking-time" className="grid grid-cols-5 gap-1.5">
+            <div role="group" aria-labelledby="booking-time" className="grid grid-cols-4 gap-1.5 sm:grid-cols-6">
               {SLOT_HOURS.map((h) => {
                 const past = isPastSlot(date, h);
                 const selected = hour === h && !past;
@@ -356,9 +355,9 @@ export function BookingForm({ initialJobDescriptionId, initialRoundType }: Booki
         </p>
       )}
 
-      {interviewBlocked ? <InterviewAccessNote /> : null}
+      {interviewBlocked ? <InterviewAccessNote /> : <TrialRoundsNote left={trialRoundsLeft} />}
       <Button
-        disabled={!canSubmit || !canInterview}
+        disabled={!canSubmit || !canInterview || trialRoundsLeft === 0}
         title={!interviewBlocked ? undefined : "Ask an admin for interview access"}
         onClick={mode === "now" ? submitNow : submitSchedule}
         size="lg" className="w-full text-[14px]"

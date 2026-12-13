@@ -45,7 +45,7 @@ describe('LiveSessionProvider', () => {
     goLive()
     act(() => session.emitMessage(stampAgent({ type: 'session.ending', reason: 'ended_by_interviewer', message: 'Repeated tab switching.' })))
     expect(ref.current!.state).toBe('ended')
-    expect(ref.current!.ctx).toEqual({ endedReason: 'ended_by_interviewer', endedMessage: 'Repeated tab switching.' })
+    expect(ref.current!.ctx).toEqual({ endedReason: 'ended_by_interviewer', endedMessage: 'Repeated tab switching.', errorMessage: null })
   })
 
   it('ends as technical when the connection drops during the round', () => {

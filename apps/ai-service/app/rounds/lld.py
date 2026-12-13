@@ -16,6 +16,21 @@ LINK_INTENT = ("the chat to how the round will run, that to their background and
                'question is done say the sentence "That wraps up the design part." and then your own link to their projects and the '
                "fundamentals. Say each link in your own words and manner, never the same words twice")
 
+# Whether the candidate writes code in this round. It was left to the talker to read from the round's format ("If the round's format says it
+# includes code..."), so the same booked round could ask for code in one run and not in the next. Prep now decides it from the round's name, format
+# and topics (blueprint/context.has_code_part) and compose_rules swaps the line for one of the two explicit forms; a blueprint composed without
+# the decision (stored before 2026-12-12) keeps the old line. DRAFT wording, owner review.
+CODE_BY_FORMAT = ("- If the round's format says it includes code, ask them to write the core classes in the editor once the design is agreed. "
+                  "Say it as writing the classes (\"Can you write out the core classes in the editor?\"), ask for the few that carry the "
+                  "design, not all of them, and stay quiet while they type. Ignore syntax and library slips (a whiteboard class need not "
+                  "compile) unless the logic is wrong.")
+CODE_YES = ("- This round includes code. Once the design is agreed, ask them to write the core classes in the editor. "
+            "Say it as writing the classes (\"Can you write out the core classes in the editor?\"), ask for the few that carry the "
+            "design, not all of them, and stay quiet while they type. Ignore syntax and library slips (a whiteboard class need not "
+            "compile) unless the logic is wrong. Do not close the design part before they have written some of it, unless time is up.")
+CODE_NO = ("- This round has no code part: never ask them to write code. If they choose to write some, let them, and judge the design "
+           "they describe, not the code.")
+
 TALKER: dict[str, tuple[str, ...]] = {
     "speak": (
         ('- Ask where a responsibility lives instead of naming a pattern ("Where does the logic for picking a spot live?", "Who owns '
@@ -50,10 +65,7 @@ TALKER: dict[str, tuple[str, ...]] = {
         ("- Cover the round in this order, following the candidate if they move ahead: scope, then the entities and what each is "
          "responsible for, then the relationships and interfaces, then one key flow walked end to end (\"Walk me through what "
          'happens when a car arrives.") and then the extensibility follow-up. Ask for a part they skipped once, as a question.'),
-        ("- If the round's format says it includes code, ask them to write the core classes in the editor once the design is agreed. "
-         "Say it as writing the classes (\"Can you write out the core classes in the editor?\"), ask for the few that carry the "
-         "design, not all of them, and stay quiet while they type. Ignore syntax and library slips (a whiteboard class need not "
-         "compile) unless the logic is wrong."),
+        (CODE_BY_FORMAT),
         ("- The extensibility follow-up is the test of the design: once the core is agreed, add a new requirement (\"Now add a new "
          'payment method.", "Now a new kind of vehicle. What changes?") and ask what changes. A good design changes in one small, '
          "local place. Pick the requirement from their own design, ask it as a question, and when the change spreads across many "

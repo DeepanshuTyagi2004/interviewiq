@@ -6,6 +6,8 @@ import { LiveSessionProvider, useLiveSession } from './LiveSessionProvider'
 import { ScriptedLiveSession } from './ScriptedLiveSession'
 
 
+// The readiness poll needs a QueryClient; these tests never read its answer.
+vi.mock('@/features/interview-live/session/useInterviewerReadiness', () => ({ useInterviewerReadiness: () => true }))
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 vi.mock('@/features/interview-live/work/CodeEditor', () => ({ CodeEditor: () => <div data-testid="code-editor" /> }))
 vi.mock('@/features/interview-live/work/DiagramBoard', () => ({ DiagramBoard: () => <div data-testid="diagram-board" /> }))

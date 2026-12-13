@@ -8,6 +8,8 @@ export interface RoomMeta {
   round: string;
   /** The persona's name from the briefing, or "Interviewer". */
   interviewer: string;
+  /** The round's type as the API names it; chooses the work surface the room opens on. */
+  roundType?: InterviewSession["roundType"];
 }
 
 export function roomMetaFrom(session: InterviewSession | undefined): RoomMeta | undefined {
@@ -17,6 +19,7 @@ export function roomMetaFrom(session: InterviewSession | undefined): RoomMeta | 
     level: levelLabel(session.level),
     round: roundLabel(session.roundType),
     interviewer: session.briefing?.interviewerName ?? "Interviewer",
+    roundType: session.roundType,
   };
 }
 

@@ -13,7 +13,7 @@ describe("room display helpers", () => {
   it("builds the room eyebrow from the session, with a plain fallback", () => {
     expect(roomEyebrow(undefined)).toBe("Interview room");
     const meta = roomMetaFrom({ company: "meesho", companyName: "Meesho", level: "sde1", roundType: "dsa" } as InterviewSession);
-    expect(meta).toEqual({ company: "Meesho", level: "SDE I", round: "DSA", interviewer: "Interviewer" });
+    expect(meta).toEqual({ company: "Meesho", level: "SDE I", round: "DSA", interviewer: "Interviewer", roundType: "dsa" });
     expect(roomEyebrow(meta)).toBe("Meesho · SDE I · DSA");
   });
 

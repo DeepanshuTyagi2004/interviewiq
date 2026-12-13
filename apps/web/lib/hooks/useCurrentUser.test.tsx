@@ -48,6 +48,26 @@ describe("canInterview", () => {
     expect(result.current.interviewBlocked).toBe(false);
   });
 
+  it("follows the server's answer over the role, and reports the trial rounds left", async () => {
+    mocks.apiFetch.mockResolvedValue({ id: "u1", role: "USER", canInterview: true, trialRoundsLeft: 2 });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+    const { result } = renderHook(() => useCurrentUser(), { wrapper });
+    await waitFor(() => expect(result.current.user).not.toBeNull());
+    expect(result.current.canInterview).toBe(true);
+    expect(result.current.interviewBlocked).toBe(false);
+    expect(result.current.trialRoundsLeft).toBe(2);
+  });
+
+  it("has no trial rounds to report for an account that is not on a trial", async () => {
+    mocks.apiFetch.mockResolvedValue({ id: "u1", role: "CANDIDATE", canInterview: true, trialRoundsLeft: null });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+    const { result } = renderHook(() => useCurrentUser(), { wrapper });
+    await waitFor(() => expect(result.current.user).not.toBeNull());
+    expect(result.current.trialRoundsLeft).toBeNull();
+  });
+
   it("canInterviewRole is false for a missing role", () => {
     expect(canInterviewRole(undefined)).toBe(false);
     expect(canInterviewRole(null)).toBe(false);

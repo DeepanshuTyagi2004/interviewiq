@@ -851,6 +851,12 @@ paths:
         the round type must be a valid `RoundType`. Prep is scheduled automatically —
         the session starts as `SCHEDULED` and the backend generates the plan shortly
         before the slot.
+
+        Usage limits, all server-enforced: while a round of the same JD and round type is in its retake cooldown, a plain
+        (non-loop) booking is refused with `round_cooldown`, the same error a loop booking gets (`PLAIN_BOOKING_COOLDOWN_ENFORCED`,
+        default on). A user may hold at most `OPEN_BOOKINGS_CAP` (default 5; 0 = no cap; admins exempt) bookings that have not
+        started. With `SELF_SERVE_TRIAL_ROUNDS` above 0 a plain USER may book that many rounds in total (default 0: only
+        CANDIDATE and ADMIN may book). A per-user rate limit answers 429 `rate_limited`.
       security:
         - bearerAuth: []
       requestBody:
@@ -860,7 +866,7 @@ paths:
             schema:
               $ref: "#/components/schemas/CreateInterviewSessionRequest"
       responses:
-        "403": { description: "`interview_access_required` — the account has the USER role and cannot run interviews.", content: { application/json: { schema: { $ref: "#/components/schemas/ApiError" } } } }
+        "403": { description: "`interview_access_required`: the account has the USER role and cannot run interviews. `trial_rounds_used`: a USER on the self-serve trial has no free round left.", content: { application/json: { schema: { $ref: "#/components/schemas/ApiError" } } } }
         "201":
           description: The created session.
           content:
@@ -871,6 +877,10 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: "`session_slot_taken`; `round_cooldown` (the message carries the retake date); `open_bookings_limit` (too many bookings that have not started); or a loop round's state (`round_locked`, `round_already_booked`, `round_evaluating`, `round_already_completed`, `loop_not_active`)."
+          content: { application/json: { schema: { $ref: "#/components/schemas/ApiError" } } }
+        "429": { $ref: "#/components/responses/RateLimited" }
 
   /api/v1/interviews/sessions/{sessionId}:
     parameters:
@@ -973,7 +983,7 @@ paths:
           description: "`prep_not_failed`: the session is not in PREP_FAILED."
           content: { application/json: { schema: { $ref: "#/components/schemas/ApiError" } } }
         "429":
-          description: "`prep_retry_limited`: too many retries this hour; the message says when to try again."
+          description: "`prep_retry_limited`: too many retries this hour for this session; the message says when to try again. `rate_limited`: the per-user limit on this endpoint, with `Retry-After`."
           content: { application/json: { schema: { $ref: "#/components/schemas/ApiError" } } }
 
   /api/v1/interviews/sessions/{sessionId}/live:
@@ -990,6 +1000,9 @@ paths:
         call this. Refused with 409 `live_unavailable` while the live interviewer is unavailable to this user
         (`InterviewSession.liveAvailable` is false), and 409 `session_not_ready` unless PREP_READY.
         Going live marks the blueprint's problems as seen, so later blueprints never repeat them, and dispatches the interviewer agent into the room.
+        A user may start at most `LIVE_ROUNDS_PER_DAY_CAP` live rounds in a rolling 24 hours (default 5; 0 = no cap; admins
+        exempt): a new round over it is refused with 429 `live_rounds_limit`, whose message says when the next may start. A
+        resume of a round that is already live is never refused by the cap.
       security:
         - bearerAuth: []
       responses:
@@ -1006,6 +1019,9 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           description: "`live_unavailable` or `session_not_ready`."
+          content: { application/json: { schema: { $ref: "#/components/schemas/ApiError" } } }
+        "429":
+          description: "`live_rounds_limit`: the cap on live rounds started in 24 hours. `rate_limited`: the per-user limit on this endpoint, with `Retry-After`."
           content: { application/json: { schema: { $ref: "#/components/schemas/ApiError" } } }
     get:
       operationId: getLiveInterviewSession
@@ -1093,6 +1109,7 @@ paths:
         "403": { description: "`interview_access_required` — the account has the USER role and cannot run interviews.", content: { application/json: { schema: { $ref: "#/components/schemas/ApiError" } } } }
         "200": { description: Rescheduled., content: { application/json: { schema: { $ref: "#/components/schemas/InterviewSession" } } } }
         "409": { description: Slot taken or session can no longer be moved. }
+        "429": { $ref: "#/components/responses/RateLimited" }
   /api/v1/interviews/sessions/{sessionId}/cancel:
     parameters:
       - $ref: "#/components/parameters/SessionId"
@@ -1580,6 +1597,9 @@ paths:
         LIVE_IN_PROGRESS) it dispatches the interviewer into the room unless one is already there or on its way, so the
         interviewer is waiting when the candidate enters. It changes nothing else: no status change, no seen problems, no
         clock. Any other round answers `warming: false`. Only the owning candidate may call this.
+        Dispatches are bounded and the bound is stored on the session, so it holds across API restarts and replicas: none
+        within 30 s of the last one, and at most `WARM_DISPATCHES_PER_HOUR` (default 6) started by warm-ups per session per
+        rolling hour; past that the answer is `warming: false`. Going live is never held by that count.
       security: [{ bearerAuth: [] }]
       responses:
         "403": { description: "`interview_access_required` — the account has the USER role and cannot run interviews.", content: { application/json: { schema: { $ref: "#/components/schemas/ApiError" } } } }
@@ -1588,6 +1608,7 @@ paths:
           content: { application/json: { schema: { $ref: "#/components/schemas/WarmLiveResponse" } } }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
   /api/v1/interviews/live/readiness:
     get:
       operationId: getLiveInterviewerReadiness
@@ -1598,6 +1619,8 @@ paths:
         is beating (it registered with LiveKit and has not gone quiet); `waking` when the service is unreachable or slow, or its worker
         is down. With `sessionId` for a round that could go live, a down worker is also started: dispatching the interviewer makes
         LiveKit Cloud start a worker it scaled to zero. Never an error status: a failed check is `waking`. Any signed-in role.
+        That start counts as a warm-up (see the warm endpoint's bound), and a user who asks with `sessionId` more often than the
+        per-user limit allows gets the plain health answer with nothing started.
       security: [{ bearerAuth: [] }]
       parameters:
         - name: sessionId
@@ -2666,7 +2689,7 @@ components:
 
     CurrentUser:
       type: object
-      required: [id, email, name, role, onboardingComplete, emailVerified, hasPassword]
+      required: [id, email, name, role, onboardingComplete, emailVerified, hasPassword, canInterview, trialRoundsLeft]
       properties:
         id:
           type: string
@@ -2678,6 +2701,18 @@ components:
           type: string
         role:
           $ref: "#/components/schemas/Role"
+        canInterview:
+          type: boolean
+          description: >
+            The account may act on mock interviews (join, reschedule, retry prep): a CANDIDATE or ADMIN, or a USER on the
+            self-serve trial. Decided by the server on every read; the UI only reflects it. Booking a new round can still be
+            refused by a limit (`trial_rounds_used`, `open_bookings_limit`, `round_cooldown`).
+        trialRoundsLeft:
+          type: integer
+          nullable: true
+          description: >
+            Free rounds left on the self-serve trial (`SELF_SERVE_TRIAL_ROUNDS`). Null when the account is not on the trial:
+            a CANDIDATE or ADMIN, or the trial is off (the default).
         onboardingComplete:
           type: boolean
           description: True once the onboarding wizard is finished. Gates app entry vs /onboarding.
@@ -3675,7 +3710,7 @@ components:
     LiveContext:
       type: object
       description: What the interviewer worker needs at the start of a live round. No contact details.
-      required: [session_id, candidate_id, first_name, status, round, profile]
+      required: [session_id, candidate_id, first_name, status, round, profile, preferences]
       properties:
         session_id: { type: string, format: uuid }
         candidate_id: { type: string, format: uuid }
@@ -3697,7 +3732,36 @@ components:
           properties:
             headline: { type: string, nullable: true }
             skills: { type: array, items: { type: string } }
-            projects: { type: array, items: { type: string } }
+            projects: { type: array, items: { type: string }, description: Project names, in resume order. }
+            project_details:
+              type: array
+              description: A short view of each project (at most 6), so a follow-up can be about the candidate's own work. No links.
+              items:
+                type: object
+                required: [name, stack, summary]
+                properties:
+                  name: { type: string }
+                  stack: { type: array, items: { type: string } }
+                  summary: { type: string, nullable: true, description: At most 240 characters. }
+            experience:
+              type: array
+              description: A short view of each job or internship (at most 5). No dates, no contact details.
+              items:
+                type: object
+                required: [title, company, summary, internship]
+                properties:
+                  title: { type: string, nullable: true }
+                  company: { type: string, nullable: true }
+                  summary: { type: string, nullable: true, description: At most 240 characters. }
+                  internship: { type: boolean }
+        preferences:
+          type: object
+          description: How the candidate asked to be interviewed (Settings, Interview), resolved over the defaults, so all three are always present.
+          required: [language, voice, pace]
+          properties:
+            language: { type: string, enum: [en, hinglish, hi] }
+            voice: { type: string, enum: [warm, neutral, crisp] }
+            pace: { type: string, enum: [slower, normal, faster] }
     SessionBriefing:
       type: object
       description: The only candidate-visible part of a blueprint. Never topics, problems or difficulty.

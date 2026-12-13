@@ -451,6 +451,22 @@ def opens_with_verdict(sentence: str) -> bool:
     return strip_verdict(sentence) is not None or strip_verdict(strip_lead_in(sentence)) is not None
 
 
+_ACK_FILLER = re.compile(r"^\W*(?:ah|oh|mm+|hmm+|yeah)\b[\s,]*", re.IGNORECASE)
+
+
+def acknowledgement_of(sentence: str) -> str | None:
+    """The neutral acknowledgement a sentence opens with ("Ah, got it \u2014 so the device holds it ..." gives "Got it.", "Okay, so you owned it."
+    gives "Okay."), or None. A verdict is none ("Right, so ..." would confirm their answer), and neither is a bare "Ah," or "Yeah,"."""
+    m = _LEAD_IN.match((sentence or "").strip())
+    if m is None:
+        return None
+    lead = _ACK_FILLER.sub("", m.group(0)).strip(" ,.\u2014\u2013-")
+    if not lead:
+        return None
+    ack = lead[0].upper() + lead[1:] + "."
+    return ack if NEUTRAL_ACK.match(ack) and not _CONFIRMS.search(ack) else None
+
+
 def confirmation_of(sentence: str) -> str | None:
     """The bare confirmation a sentence opens with ("Right." / "That's correct."), or None."""
     m = _CONFIRMS.search(sentence)
@@ -1053,6 +1069,10 @@ class TurnResult:
     hedged: bool = False           # the fallback (or a second request) was raced against a slow first one
     fillers: int = 0               # filler lines spoken while waiting
     attempts: list[dict[str, Any]] = field(default_factory=list)
+    # Requests of this turn that lost the race for the first token and were dropped: {"model", "ms", "opened"} (opened = it had begun to answer).
+    # Each sent the whole prompt; no usage comes back for a dropped stream, so the cost meter estimates it (audit 2026-12-12, C9). Kept apart from
+    # `attempts`, whose `ok: False` entries are counted as failures.
+    raced_out: list[dict[str, Any]] = field(default_factory=list)
     repaired: list[tuple[str, str]] = field(default_factory=list)    # (before, after) of every false start mended before it was spoken
     spoke_after_tools: bool = False    # the model answered with tool calls only: the words came from a second call made without tools
 
@@ -1128,6 +1148,9 @@ class TalkerTurn:
         # Set by the run: the conductor's record of the questions asked on this problem (`Conductor.held_ask`): a question it says was asked as often as it may be
         # is a repeat whatever the candidate said in between, and is held like a question loop.
         self.held_ask: Callable[[str], str] | None = None
+        # Set by the run: whether the candidate's words answer a question (`conductor.answers`). The questions they answered are marked in `said`: they no
+        # longer count toward a loop, and their words may be used again later in the round. None (a talker on its own): nothing is ever marked.
+        self.is_answer: Callable[[str, str], bool] | None = None
         self._confirm_asked = False
         self._intro_begun = False
         self._held_tail: list[str] = []                 # sentences held until the turn's tools have run (hint and move checks)
@@ -1222,6 +1245,8 @@ class TalkerTurn:
         self._turn_id = turn_id
         self._budget = verdict_budget               # the previous turn opened with a verdict: this one carries none
         self._echo_of = echo_of                     # what the candidate just said: a first sentence that only gives it back is dropped
+        if echo_of and self.is_answer is not None and (asked := self.said.open_question(turn_id)) and self.is_answer(echo_of, asked):
+            self.said.mark_answered(turn_id)        # (a second pass of this turn marks nothing new: this turn's own questions are skipped)
         if echo_of or turn_id != self._guessed_turn:
             # A later pass of the same turn does not get their words again: it keeps what the first pass saw.
             self._guessed, self._guessed_turn = guesses_problem(echo_of), turn_id
@@ -1308,9 +1333,12 @@ class TalkerTurn:
                     async for sentence in sentences:
                         yield sentence
             if neutral_on_blocked and not result.spoken and result.blocked:
-                line = self.said.neutral(self._echo_of)
+                asked_again = [b["match"] for b in result.blocked if b["rule"] == "repeat"]
+                line = self.said.neutral(self._echo_of, open_asks=asked_again)
                 if line is not None:
                     result.spoken.append(line)
+                    if line in asked_again:
+                        self.said.add(line, turn_id)       # the second ask of an open question: a third finds two and is never said this way
                     yield line
         except (asyncio.CancelledError, GeneratorExit):
             result.interrupted = True
@@ -1424,11 +1452,16 @@ class TalkerTurn:
                     if winner is None:
                         winner = opened
                     else:
+                        result.raced_out.append({"model": getattr(chat, "model", None), "ms": elapsed_ms, "opened": True})
                         await opened.stream.aclose()
         finally:
+            pending = list(tasks.items())
             for task in tasks:
                 task.cancel()
-            for outcome in await asyncio.gather(*tasks, return_exceptions=True):
+            for (_, (chat, at)), outcome in zip(pending, await asyncio.gather(*tasks, return_exceptions=True)):
+                if winner is not None:               # a request still in flight when another model won: its prompt was sent for nothing
+                    result.raced_out.append({"model": getattr(chat, "model", None), "ms": int((loop.time() - at) * 1000),
+                                             "opened": isinstance(outcome, _Opened)})
                 if isinstance(outcome, _Opened):     # it finished in the same instant: close it
                     await outcome.stream.aclose()
         if winner is None:
@@ -1589,6 +1622,18 @@ class TalkerTurn:
                 result.blocked.append({"sentence": held, "rule": "empty_ack", "match": "a bare promise whose follow-up was blocked"})
             elif (ack := self._check(held, result, current_slot, candidate_said, release=True)) is not None:
                 outs.append(ack)
+        if (self._held_soft is not None and self._held_soft[1] == "echo" and sentence.rstrip().endswith("?")
+                and not (self._trace_reported and confirmation_of(self._held_soft[0]) is not None)
+                and (nod := acknowledgement_of(self._held_soft[0])) is not None):
+            # An acknowledging restatement with a question after it ("Okay, so you owned it end to end. What was the hardest part?"): the restatement
+            # is still not said, but its acknowledgement is, so the question does not arrive bare (audit section 3, 2026-12-12). Said before the
+            # question is checked, as a held acknowledgement is; if the question is then held back, the nod stands as the lone-echo case leaves it.
+            held, self._held_soft = self._held_soft[0], None
+            if (kept := self._check(nod, result, current_slot, candidate_said, release=True)) is not None:
+                result.repaired.append((held, nod))
+                outs.append(kept)
+            else:
+                result.blocked.append({"sentence": held, "rule": "echo", "match": "gives their answer back to them"})
         if (out := self._check(sentence, result, current_slot, candidate_said)) is not None:
             if self._held_soft is not None and sentence.strip() and sentence.strip() != SILENT:
                 # Something real follows the held sentence, so the turn is not empty without it. When every later sentence is blocked

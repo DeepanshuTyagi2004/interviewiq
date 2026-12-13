@@ -29,8 +29,13 @@ export function useCreateSession() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (body: CreateInterviewSessionRequest) => createSession(body),
-    onSuccess: () => invalidateSessionsAndLoops(queryClient),
+    onSuccess: () => { invalidateSessionsAndLoops(queryClient); invalidateAccess(queryClient); },
   });
+}
+
+/** A booking or a cancellation changes the rounds an account on the self-serve trial has left (`/users/me`). */
+function invalidateAccess(queryClient: ReturnType<typeof useQueryClient>) {
+  void queryClient.invalidateQueries({ queryKey: ["auth", "me"] });
 }
 
 /** Booking, moving or cancelling a round changes loops (node state, progress) as well as sessions. */
@@ -49,7 +54,7 @@ export function useRescheduleSession() {
 
 export function useCancelSession() {
   const queryClient = useQueryClient();
-  return useMutation({ mutationFn: (id: string) => cancelSession(id), onSuccess: () => invalidateSessionsAndLoops(queryClient) });
+  return useMutation({ mutationFn: (id: string) => cancelSession(id), onSuccess: () => { invalidateSessionsAndLoops(queryClient); invalidateAccess(queryClient); } });
 }
 
 /** Retry blueprint prep after PREP_FAILED. A 429 carries "try again in N min" in its message. */

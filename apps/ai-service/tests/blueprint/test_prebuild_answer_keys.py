@@ -2,6 +2,7 @@
 import asyncio
 import importlib.util
 import os
+import sys
 
 import pytest
 
@@ -15,8 +16,13 @@ SCRIPT = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.ab
 def mod():
     spec = importlib.util.spec_from_file_location("prebuild_answer_keys_under_test", SCRIPT)
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    # A dataclass with string annotations looks its module up in sys.modules (Python 3.12+ raises without it).
+    sys.modules[spec.name] = module
+    try:
+        spec.loader.exec_module(module)
+        yield module
+    finally:
+        sys.modules.pop(spec.name, None)
 
 
 def _doc(round_type, slug):

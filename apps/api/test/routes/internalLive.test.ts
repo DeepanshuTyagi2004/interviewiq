@@ -25,7 +25,7 @@ describe("internal live endpoints", () => {
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ session_id: s.id, candidate_id: user.id, first_name: "Asha", status: "LIVE_IN_PROGRESS",
       round: { company: "google", company_name: "Google", round_type: "dsa", duration_mins: 50 } });
-    expect(res.body.profile).toEqual({ headline: null, skills: [], projects: [] }); // a user with no profile yet
+    expect(res.body.profile).toEqual({ headline: null, skills: [], projects: [], project_details: [], experience: [] }); // a user with no profile yet
     expect(JSON.stringify(res.body)).not.toContain("@");
 
     // A ready round answers too: the interviewer loads it while the candidate reads the instructions.
@@ -100,7 +100,7 @@ describe("internal live endpoints", () => {
     expect(bad.body.code).toBe("live_end_bad_request");
   });
 
-  it("carries the skills, headline and project names of a saved profile, and no contact details", async () => {
+  it("carries the skills, headline, project names and short project and experience views of a saved profile, and no contact details", async () => {
     const user = await createUser(env, { name: "Asha Rao", email: "asha.private@example.com" });
     const save = await env.http.put("/api/v1/users/me/candidate-profile").set("Authorization", await bearer(env, user)).send({
       fullName: "Asha Rao", email: "asha.private@example.com", phone: "+91 90000 00000", location: "Delhi", headline: "Backend engineer",
@@ -111,7 +111,11 @@ describe("internal live endpoints", () => {
     expect(save.status).toBe(200);
     const s = await seedSession(env, user.id, jd, { status: "LIVE_IN_PROGRESS", liveStartedAt: new Date() });
     const res = await env.http.get(ctx(s.id)).set("X-Internal-Api-Key", TEST_INTERNAL_KEY);
-    expect(res.body.profile).toEqual({ headline: "Backend engineer", skills: ["Java", "SQL"], projects: ["Split app"] });
+    expect(res.body.profile).toEqual({
+      headline: "Backend engineer", skills: ["Java", "SQL"], projects: ["Split app"],
+      // (audit 2026-12-12) what each project was, so a follow-up can be about the candidate's own work: no link, no dates
+      project_details: [{ name: "Split app", stack: ["Java"], summary: "Splits bills" }], experience: [],
+    });
     const flat = JSON.stringify(res.body);
     for (const secret of ["asha.private@example.com", "90000", "Delhi"]) expect(flat).not.toContain(secret);
   });

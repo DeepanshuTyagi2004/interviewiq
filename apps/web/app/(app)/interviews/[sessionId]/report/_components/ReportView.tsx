@@ -51,9 +51,19 @@ function Header({ report, session }: { report: RoundReport; session: InterviewSe
   );
 }
 
+/** A track's page, opening its booking dialog on one round when that round can be booked. */
+function loopBookHref(loopId: string, nodeId: string | null | undefined): string {
+  const base = `${ROUTES.loops}/${loopId}`;
+  return nodeId ? `${base}?book=${encodeURIComponent(nodeId)}` : base;
+}
+
+/**
+ * Where a retake is booked. A round of a track is booked again as that same round of that track, so
+ * the retake counts where the first attempt did; only an ad-hoc round goes to the plain booking form.
+ */
 function retakeHref(session: InterviewSession | undefined): string {
   if (!session) return ROUTES.interviews;
-  if (session.loopId && !session.jobDescriptionId) return `${ROUTES.loops}/${session.loopId}`;
+  if (session.loopId) return loopBookHref(session.loopId, session.nodeId);
   return bookingHref({ jd: session.jobDescriptionId ?? undefined, round: session.roundType });
 }
 
@@ -63,7 +73,7 @@ function railCta(report: RoundReport, session: InterviewSession | undefined): Ra
     if (!report.nextRound) return null;
     const cur = report.meta?.round?.match(/^\s*(?:round\s*)?(\d+)\b/i);
     const label = cur ? `Book round ${Number(cur[1]) + 1}` : `Book ${report.nextRound.name}`;
-    const href = session?.loopId ? `${ROUTES.loops}/${session.loopId}` : ROUTES.loops;
+    const href = session?.loopId ? loopBookHref(session.loopId, report.nextRound.nodeId) : ROUTES.loops;
     return { href, label };
   }
   if (outcome === "below_pass" || outcome === "auto_fail") {

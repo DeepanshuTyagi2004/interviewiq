@@ -542,3 +542,22 @@ def test_graders_use_the_evaluation_reasoning_not_the_directors():
 def test_build_eval_chats_b_and_tiebreak_fall_back_to_the_main_model():
     a, b, c = graders.build_eval_chats(_settings(evaluation_model_b=None, evaluation_tiebreak_model=None))
     assert a.model == b.model == c.model == "anthropic/claude-haiku-5.5"
+
+
+def test_strong_answer_reads_the_expected_design_from_the_real_non_dsa_key_shape():
+    # blueprint/answer_keys._extras_key: {"base": {bank fields}, **KeyExtras}; expected_design is an object, under base.
+    lld = {"base": {"expected_design": {"classes": [{"name": "ParkingLot", "responsibilities": "Owns floors", "key_methods": []},
+                                                    {"name": "Ticket", "responsibilities": "Records a stay", "key_methods": []}],
+                                        "relationships": ["ParkingLot has many floors"], "patterns": []},
+                    "strong_answer_summary": "Separates allocation from pricing. A new vehicle type touches one class. Third. Fourth."},
+           "must_cover": ["Scope first"], "key_insights": ["Pricing varies on its own", "A ticket records a stay"], "common_wrong_paths": [], "edge_cases": []}
+    s = graders._strong_from_key({"answer_key": lld})
+    assert s == ("Separates allocation from pricing. A new vehicle type touches one class. Third. A strong design has these classes: ParkingLot, Ticket. "
+                 "ParkingLot has many floors. Pricing varies on its own. A ticket records a stay.")
+    sd = {"base": {"expected_design": {"components": [{"name": "Gateway", "purpose": "Entry"}, {"name": "Store", "purpose": "Data"}, {"name": "Cache", "purpose": "Reads"}],
+                                       "data_model": "urls(code, long_url)", "api_sketch": [], "data_flow": "Reads hit the cache first. Then the store."}},
+          "must_cover": ["Read to write ratio"], "key_insights": [], "common_wrong_paths": [], "edge_cases": []}
+    assert graders._strong_from_key({"answer_key": sd}) == "A strong design has these parts: Gateway, Store, Cache. Reads hit the cache first. Read to write ratio."
+    beh = {"base": {"star_guide": {"situation": "s", "task": "t", "action": "a", "result": "r"}, "strong_answer_summary": "Names their own part and a number for the result."},
+           "must_cover": [], "key_insights": ["A decision with alternatives"], "common_wrong_paths": [], "edge_cases": []}
+    assert graders._strong_from_key({"answer_key": beh}) == "Names their own part and a number for the result. A decision with alternatives."

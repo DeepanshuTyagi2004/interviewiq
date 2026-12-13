@@ -127,3 +127,40 @@ def test_a_legacy_non_dsa_blueprint_reads_its_canonical_level_not_the_display_la
     bp = {"round": {"type": "behavioural", "level": "SDE II", "level_canonical": "intern"}}
     assert rules_of(bp)["band"] == "early"
     assert rules_of({"round": {"type": "behavioural", "level": "SDE II"}})["band"] == "mid"
+
+
+def test_the_assessment_promises_no_code_run():
+    """Nothing runs the candidate's code in the mock (audit 2026-12, section 4): the proctor's line for "is this correct?" used to say
+    "You'd find out when it runs"."""
+    from app.blueprint.policies import policies
+    from app.rounds import online_assessment as OA
+    rules = compose_rules("online-assessment", "fresher")
+    how = next(r.how for r in policies("online-assessment").requests if r.kind == "ask_if_correct")
+    assert how == OA.CHECK_LINE and OA.CHECK_LINE in rules["talker"]
+    for text in (rules["talker"], rules["director"], how):
+        assert "when it runs" not in text and "find out" not in text
+    assert "never say or imply that it will be run, tested or checked now" in rules["talker"]
+    assert not any(__import__("re").search(p, OA.CHECK_LINE, __import__("re").I) for p in OA.PACK.banned_spoken)
+
+
+def test_an_lld_rounds_code_part_is_decided_at_prep_and_stated_in_the_rules():
+    """Whether the candidate writes code was left to the talker to read from the round's format (audit 2026-12, section 4): the same booked round
+    could ask for code in one run and not in the next. Prep decides it from the round and the rule states it."""
+    from app.blueprint.context import build_context
+    from app.rounds import lld
+    from tests.blueprint.fixtures import request
+
+    def ctx(**rnd):
+        return build_context(request("lld", round={"type": "lld", "duration_mins": 45, "topics": [], "problems": [], **rnd}))
+
+    assert ctx(name="Machine coding round").code_part is True
+    assert ctx(name="LLD", format="Design a parking lot and implement the core classes").code_part is True
+    assert ctx(name="Low-level design", format="Whiteboard discussion of classes and interfaces").code_part is False
+    assert build_context(request("dsa")).code_part is None
+
+    with_code, without = compose_rules("lld", "sde1", code_part=True), compose_rules("lld", "sde1", code_part=False)
+    assert lld.CODE_YES in with_code["talker"] and lld.CODE_BY_FORMAT not in with_code["talker"] and with_code["flags"]["code_part"] is True
+    assert lld.CODE_NO in without["talker"] and "write the core classes" not in without["talker"] and without["flags"]["code_part"] is False
+    legacy = compose_rules("lld", "sde1")
+    assert lld.CODE_BY_FORMAT in legacy["talker"] and "code_part" not in legacy["flags"]          # a blueprint composed without the decision
+    assert compose_rules("dsa", "sde1", code_part=True) == compose_rules("dsa", "sde1")              # other packs never read it

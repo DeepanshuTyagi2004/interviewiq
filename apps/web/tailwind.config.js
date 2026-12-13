@@ -1,3 +1,5 @@
+// Tailwind 3 loads this file as CommonJS, so the plugins are required, not imported.
+/* eslint-disable @typescript-eslint/no-require-imports */
 const plugin = require("tailwindcss/plugin");
 
 /** @type {import('tailwindcss').Config} */

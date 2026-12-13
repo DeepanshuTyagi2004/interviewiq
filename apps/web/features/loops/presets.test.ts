@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { MOCK_ROUND_MINUTES, ROUND_MINUTES_LABEL } from "@/lib/constants/interview";
-import { filterNodePresets, NODE_CATEGORIES, NODE_PRESETS, ROUND_PRESETS } from "./presets";
+import { filterNodePresets, NODE_CATEGORIES, NODE_PRESETS, presetFormatLine, ROUND_PRESETS } from "./presets";
 
 describe("node preset catalogue", () => {
   it("stores the 45-minute maximum on presets and shows a not-yet-booked round as 30-45 min", () => {
@@ -124,5 +124,35 @@ describe("filterNodePresets", () => {
     expect(ids("offer", "reference")).toEqual(["offer-discussion"]);
     expect(ids("offer", "career")).toEqual([]);
     expect(ids("qwerty-no-matching-preset")).toEqual([]);
+  });
+});
+
+describe("presetFormatLine", () => {
+  const byId = (id: string) => NODE_PRESETS.find((preset) => preset.id === id)!;
+
+  it("says which interviewer format a specialist exercise runs as", () => {
+    expect(presetFormatLine(byId("python"))).toBe("Runs as a low-level design interview");
+    expect(presetFormatLine(byId("sql-queries"))).toBe("Runs as a coding (DSA) interview");
+    expect(presetFormatLine(byId("devops"))).toBe("Runs as a system design interview");
+    expect(presetFormatLine(byId("behavioural"))).toBe("Runs as a behavioural interview");
+    expect(presetFormatLine(byId("leadership"))).toBe("Runs as a hiring manager interview");
+  });
+
+  it("gives every runnable preset a line, except one that is a format of its own", () => {
+    for (const preset of ROUND_PRESETS) {
+      const line = presetFormatLine(preset);
+      if (preset.id === "machine-coding") expect(line).toBeNull();
+      else expect(line).toMatch(/^Runs as a .+ interview$/);
+    }
+  });
+
+  it("keeps the machine coding preset's name and type", () => {
+    const machine = byId("machine-coding");
+    expect(machine.label).toBe("Machine coding");
+    expect(machine.kind === "round" && machine.type).toBe("lld");
+  });
+
+  it("has no line for a reference step", () => {
+    expect(presetFormatLine(NODE_PRESETS.find((preset) => preset.kind === "info")!)).toBeNull();
   });
 });

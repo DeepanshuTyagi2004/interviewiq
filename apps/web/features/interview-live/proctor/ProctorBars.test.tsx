@@ -10,9 +10,9 @@ describe('ProctorBars return clock', () => {
   it('counts down to the limit, then to the end of the interview', () => {
     const away: AwayEpisode = { startedAt: Date.now(), kinds: ['tab_hidden'], tight: true }
     render(<ProctorBars outOfFullscreen={false} shareStopped={false} toast={null} away={away} />)
-    expect(screen.getByText(/Return to the interview within 4 s/)).toBeInTheDocument()
-    act(() => { vi.advanceTimersByTime(20_000) })
-    expect(screen.getByText(/Return now\. The interview ends in 40 s/)).toBeInTheDocument()
+    expect(screen.getByText(/Return to the interview within 5 s/)).toBeInTheDocument()
+    act(() => { vi.advanceTimersByTime(5_000) })
+    expect(screen.getByText(/Return now\. The interview ends in 2 s/)).toBeInTheDocument()
   })
 
   it('says nothing about time while the candidate is on the screen', () => {
@@ -24,7 +24,7 @@ describe('ProctorBars return clock', () => {
     const away: AwayEpisode = { startedAt: Date.now(), kinds: ['fullscreen_exit'], tight: false }
     render(<ProctorBars outOfFullscreen shareStopped={false} toast={null} away={away} />)
     expect(screen.getByRole('button', { name: 'Return to full screen' })).toBeInTheDocument()
-    expect(screen.getByText(/within 30 s/)).toBeInTheDocument()
+    expect(screen.getByText(/within 5 s/)).toBeInTheDocument()
   })
 })
 

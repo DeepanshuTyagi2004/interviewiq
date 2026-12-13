@@ -28,8 +28,8 @@ def test_fingerprint_ignores_trigger_and_options_but_not_inputs():
 
 def test_fingerprint_carries_the_prep_version_hashed_the_way_the_api_does():
     import hashlib
-    assert pipeline.PREP_VERSION == "packs-1"
-    assert pipeline.fingerprint(request())[1]["prep"] == hashlib.sha256(b'"packs-1"').hexdigest()[:16]
+    assert pipeline.PREP_VERSION == "packs-2"
+    assert pipeline.fingerprint(request())[1]["prep"] == hashlib.sha256(b'"packs-2"').hexdigest()[:16]
 
 
 def test_identical_inputs_reuse_the_current_blueprint(monkeypatch):
@@ -149,7 +149,7 @@ def _assembled(round_type: str, level: str = "sde1"):
 def test_a_system_design_blueprint_carries_its_rules_block_and_pol2_without_change_language():
     pol, rules = _assembled("system-design")
     doc = {"rules": rules.model_dump(mode="json"), "policies": pol.model_dump(mode="json")}
-    assert doc["rules"]["pack"] == "system-design" and doc["rules"]["version"] == "rules1" and doc["rules"]["focus"] is None
+    assert doc["rules"]["pack"] == "system-design" and doc["rules"]["version"] == "rules2" and doc["rules"]["focus"] is None
     assert doc["policies"]["version"] == "pol2"
     assert "change_language" not in [r["kind"] for r in doc["policies"]["requests"]]
 

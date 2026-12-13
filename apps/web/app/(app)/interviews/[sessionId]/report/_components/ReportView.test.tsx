@@ -15,7 +15,7 @@ import { ReportView } from "./ReportView";
 // The viewer may book and join in these tests.
 vi.mock("@/lib/hooks/useCurrentUser", () => ({ useCurrentUser: () => ({ canInterview: true, interviewBlocked: false }) }));
 
-const session = { id: "s1", loopId: "loop-1", jobDescriptionId: "jd-1", roundType: "dsa", company: "meesho", companyName: "Meesho" };
+const session = { id: "s1", loopId: "loop-1", nodeId: "n2", jobDescriptionId: "jd-1", roundType: "dsa", company: "meesho", companyName: "Meesho" };
 
 const ready = {
   status: "ready",
@@ -141,6 +141,46 @@ describe("ReportView", () => {
       error: null,
     });
     render(<ReportView sessionId="s1" />);
-    expect(screen.getByRole("link", { name: "Book round 3" })).toHaveAttribute("href", "/loops/loop-1");
+    expect(screen.getByRole("link", { name: "Book round 3" })).toHaveAttribute("href", "/loops/loop-1?book=n3");
+  });
+
+  describe("retake link", () => {
+    const due = { ...ready, retakeAfter: "2020-01-01T00:00:00Z" };
+
+    it("books the same round of the same track again, never a plain booking", () => {
+      useReportMock.mockReturnValue({ data: due, isLoading: false, error: null });
+      render(<ReportView sessionId="s1" />);
+      expect(screen.getByRole("link", { name: "Retake now" })).toHaveAttribute("href", "/loops/loop-1?book=n2");
+    });
+
+    it("opens the track when the session has no node on record", () => {
+      useSessionMock.mockReturnValue({ data: { ...session, nodeId: null } });
+      useReportMock.mockReturnValue({ data: due, isLoading: false, error: null });
+      render(<ReportView sessionId="s1" />);
+      expect(screen.getByRole("link", { name: "Retake now" })).toHaveAttribute("href", "/loops/loop-1");
+    });
+
+    it("goes to the plain booking form for an ad-hoc round", () => {
+      useSessionMock.mockReturnValue({ data: { ...session, loopId: null, nodeId: null } });
+      useReportMock.mockReturnValue({ data: due, isLoading: false, error: null });
+      render(<ReportView sessionId="s1" />);
+      const href = screen.getByRole("link", { name: "Retake now" }).getAttribute("href") ?? "";
+      expect(href).toContain("jd=jd-1");
+      expect(href).toContain("round=dsa");
+      expect(href).not.toContain("/loops/");
+    });
+
+    it("shows the date and no link while the cooldown runs", () => {
+      useReportMock.mockReturnValue({ data: ready, isLoading: false, error: null });
+      render(<ReportView sessionId="s1" />);
+      expect(screen.getByRole("button", { name: /Retake from/ })).toBeDisabled();
+      expect(screen.queryByRole("link", { name: /Retake/ })).toBeNull();
+    });
+
+    it("an unscorable round is retaken in its track too", () => {
+      useReportMock.mockReturnValue({ data: { status: "ready", outcome: "unscorable", unscorableReason: "Technical problem." }, isLoading: false, error: null });
+      render(<ReportView sessionId="s1" />);
+      expect(screen.getByRole("link", { name: "Retake now" })).toHaveAttribute("href", "/loops/loop-1?book=n2");
+    });
   });
 });

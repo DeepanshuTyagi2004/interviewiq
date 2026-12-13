@@ -7,7 +7,9 @@ import { RefreshTokenService } from "./auth/refreshTokens.js";
 import type { Config } from "./config.js";
 import type { MongoCollections } from "./db/mongo/client.js";
 import type { Database } from "./db/pg/client.js";
-import { type AuthRateLimits, createAuthRateLimiters, DEFAULT_AUTH_RATE_LIMITS } from "./http/rateLimit.js";
+import {
+  type AuthRateLimits, createAuthRateLimiters, createInterviewRateLimiters, DEFAULT_AUTH_RATE_LIMITS, DEFAULT_INTERVIEW_RATE_LIMITS, type InterviewRateLimits,
+} from "./http/rateLimit.js";
 import { AiServiceClient } from "./integrations/aiService/client.js";
 import { GitHubCollector } from "./integrations/github/collector.js";
 import { GitHubOAuthService } from "./integrations/github/oauth.js";
@@ -80,10 +82,12 @@ export interface ContainerDeps {
   mailer?: Mailer;
   /** Override the auth endpoints' rate limits (tests use tiny or huge ones). */
   authRateLimits?: Partial<AuthRateLimits>;
+  /** Override the per-user interview endpoint limits (tests). */
+  interviewRateLimits?: Partial<InterviewRateLimits>;
 }
 
 /** Composition root: wires every repository, integration and service (what Spring DI did). */
-export function createContainer({ config, log, db, mongo, fetch: fetchImpl = globalThis.fetch, mailer, authRateLimits }: ContainerDeps) {
+export function createContainer({ config, log, db, mongo, fetch: fetchImpl = globalThis.fetch, mailer, authRateLimits, interviewRateLimits }: ContainerDeps) {
   const background = new BackgroundTasks(log);
 
   const repos = {
@@ -174,6 +178,7 @@ export function createContainer({ config, log, db, mongo, fetch: fetchImpl = glo
     config.frontendUrl,
   );
   const rateLimiters = createAuthRateLimiters({ ...DEFAULT_AUTH_RATE_LIMITS, ...authRateLimits });
+  const interviewRateLimiters = createInterviewRateLimiters({ ...DEFAULT_INTERVIEW_RATE_LIMITS, ...interviewRateLimits });
   const candidateProfiles = new CandidateProfileService(repos.candidateProfiles, repos.users, aiService,
     async (userId) => (await repos.profileScoring.settings(userId)).declaredLevel,
     // Onboarding done: start the first AI assessment now rather than at the weekly batch.
@@ -203,9 +208,13 @@ export function createContainer({ config, log, db, mongo, fetch: fetchImpl = glo
     },
   });
   const liveAvailability = new LiveAvailability(config.blueprint.liveInterviewerAvailable);
-  const interviewAccess = new InterviewAccess(repos.users);
+  const interviewAccess = new InterviewAccess(repos.users, repos.sessions, {
+    selfServeTrialRounds: config.interviews.selfServeTrialRounds,
+    liveRoundsPerDay: config.interviews.liveRoundsPerDay,
+    openBookings: config.interviews.openBookings,
+  });
   const sessions = new InterviewSessionService(repos.sessions, repos.jds, repos.roleConfigs, repos.companies, blueprintPrep, interviewAccess, enrichment,
-    repos.loops, liveAvailability);
+    repos.loops, liveAvailability, { plainBookingCooldown: config.interviews.plainBookingCooldown });
   const loops = new LoopService(
     repos.processes, repos.loops, repos.targets, repos.sessions, repos.jds, repos.companies, enrichment,
     (company, role, level, specialization) => aiService.fetchBrief(company, role, level, specialization),
@@ -217,7 +226,7 @@ export function createContainer({ config, log, db, mongo, fetch: fetchImpl = glo
   });
   const liveSessions = new LiveSessionService(repos.sessions, liveKit, blueprintPrep, liveAvailability,
     new LiveKitRoomAdmin(config.livekit.url, config.livekit.apiKey, config.livekit.apiSecret, fetchImpl, config.livekit.agentName), repos.companies, log,
-    roundEvaluation, background, interviewAccess, aiService);
+    roundEvaluation, background, interviewAccess, aiService, preferences, { warmDispatchesPerHour: config.interviews.warmDispatchesPerHour });
   const seeder = new CatalogueSeeder(repos.roleConfigs, repos.companies, repos.jds, log);
 
   const jobs = {
@@ -250,6 +259,7 @@ export function createContainer({ config, log, db, mongo, fetch: fetchImpl = glo
     accountDeletion,
     passwordAuth,
     rateLimiters,
+    interviewRateLimiters,
     candidateProfiles,
     profiles,
     linkedin,

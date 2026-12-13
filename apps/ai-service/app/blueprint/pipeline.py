@@ -134,7 +134,7 @@ _EXCLUDED_FROM_HASH = {"trigger", "options", "input_hash", "input_parts", "rerun
 
 # Part of the fingerprint so ready sessions are re-prepared when a prep change must reach them. Must equal PREP_VERSION in the API's
 # src/services/blueprintPrep.ts.
-PREP_VERSION = "packs-1"
+PREP_VERSION = "packs-2"
 
 
 def fingerprint(req: BlueprintRunRequest) -> tuple[str, dict[str, str]]:
@@ -406,7 +406,7 @@ async def _pipeline(run_id: str, req: BlueprintRunRequest, settings: Settings, t
     slots = A.build_slots(plans, keyed, playbooks, timeboxes, bonus)
     models = [c.get("model") for st in trace.stages for c in st["llm_calls"]]
     version = await store.next_version(session_id) if session_id else 0
-    rules = RulesBlock(**compose_rules(ctx.round_type, ctx.level, focus=focus))
+    rules = RulesBlock(**compose_rules(ctx.round_type, ctx.level, focus=focus, code_part=ctx.code_part))
     bp = Blueprint(
         blueprint_id=f"bp_{uuid.uuid4().hex[:20]}", session_id=session_id, candidate_id=req.session.candidate_id,
         version=version, status="current" if session_id else "bench", input_hash=req.input_hash or "",

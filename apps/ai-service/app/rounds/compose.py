@@ -5,12 +5,12 @@ from __future__ import annotations
 
 from dataclasses import asdict
 
-from app.blueprint.vocabulary import family
+from app.blueprint.vocabulary import canonical_round_type, family
 from app.rounds import behavioural, dsa, hiring_manager, lld, online_assessment, system_design
 from app.rounds.base import BASE_DIRECTOR, BASE_DIRECTOR_HEAD, BASE_TALKER, BASE_TALKER_TAIL
 from app.rounds.pack import TALKER_HEADINGS, TALKER_SECTIONS, Band, RoundPack
 
-RULES_VERSION = "rules1"
+RULES_VERSION = "rules2"     # rules2 (2026-12-12): the LLD code part is stated, the assessment promises no code run
 
 # Registered packs, keyed by round type or by family.
 PACKS: dict[str, RoundPack] = {"dsa": dsa.PACK, "system-design": system_design.PACK, "lld": lld.PACK, "behavioural": behavioural.PACK,
@@ -28,10 +28,14 @@ def band_for(level: str | None) -> Band:
 
 
 def pack_for(round_type: str | None) -> RoundPack:
-    """The pack registered for this exact round type, else for its family, else the DSA pack."""
+    """The pack registered for this exact round type; else for the round type an older name stands for (`ROUND_TYPE_ALIASES`); else for its
+    family. An unknown name gets the DSA pack through `family`, which logs it: the fallback is explicit, never silent."""
     if round_type in PACKS:
         return PACKS[round_type]
-    return PACKS.get(family(round_type or ""), PACKS["dsa"])
+    known = canonical_round_type(round_type)
+    if known in PACKS:
+        return PACKS[known]
+    return PACKS[family(round_type)]
 
 
 def _overlay_line(pack: RoundPack, band: Band) -> str:
@@ -61,13 +65,19 @@ def _item_rules(pack: RoundPack) -> dict:
     return {"behavioural": {"talker": "\n".join(behavioural.PACK.item_talker), "director": "\n".join(behavioural.PACK.item_director)}}
 
 
-def compose_rules(round_type: str | None, level: str | None, focus: str | None = None) -> dict:
+def compose_rules(round_type: str | None, level: str | None, focus: str | None = None, code_part: bool | None = None) -> dict:
+    """`code_part` is prep's decision for an LLD round (does the candidate write the core classes?): the talker's rule then states it instead of
+    leaving it to be read from the round's format. None (an older blueprint, or another pack) keeps the pack's text as it is."""
     pack, band = pack_for(round_type), band_for(level)
+    talker, flags = compose_talker(pack, band), asdict(pack.flags)
+    if pack.pack_id == "lld" and code_part is not None:
+        talker = talker.replace(lld.CODE_BY_FORMAT, lld.CODE_YES if code_part else lld.CODE_NO)
+        flags["code_part"] = bool(code_part)
     return {
         "version": RULES_VERSION, "pack": pack.pack_id, "band": band,
-        "talker": compose_talker(pack, band), "director": compose_director(pack, band),
+        "talker": talker, "director": compose_director(pack, band),
         "item_rules": _item_rules(pack),
-        "flags": asdict(pack.flags), "words": asdict(pack.words), "part_nouns": [pack.words.some_part, pack.words.the_part],
+        "flags": flags, "words": asdict(pack.words), "part_nouns": [pack.words.some_part, pack.words.the_part],
         "link_examples": pack.link_examples, "link_intent": pack.link_intent,
         "live_policies": dict(pack.live_policy_overrides), "focus": focus, "banned_spoken": list(pack.banned_spoken),
     }

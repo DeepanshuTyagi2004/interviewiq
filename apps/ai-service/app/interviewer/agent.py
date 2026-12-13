@@ -8,6 +8,7 @@ from typing import Any, AsyncIterable
 
 from livekit.agents import Agent, AgentSession, JobContext, StopResponse, inference, llm
 
+from app.interviewer.cost import voice_usage_of
 from app.interviewer.run import InterviewRun
 
 logger = logging.getLogger(__name__)
@@ -107,11 +108,50 @@ class PlaceholderLLM(llm.LLM):
         raise RuntimeError("InterviewerAgent.llm_node generates every reply; this LLM is never called")
 
 
+async def _chain(first: str, rest: AsyncIterable[str]) -> AsyncIterable[str]:
+    yield first
+    async for chunk in rest:
+        yield chunk
+
+
 class InterviewerAgent(Agent):
-    def __init__(self, run: InterviewRun) -> None:
+    def __init__(self, run: InterviewRun, voice_cache: Any = None) -> None:
         super().__init__(instructions="The interviewer's instructions are assembled per turn by InterviewRun.")
         self.run = run
         self._pending_user_text: str | None = None
+        self.voice_cache = voice_cache      # fixed wordings played from disk (voice_cache.py); None (the default) is plain synthesis
+
+    def tts_node(self, text: AsyncIterable[str], model_settings):
+        """Plain synthesis unless the voice cache is on. With it, the sentences that open a reply are played from the cache while each is a
+        cached fixed line (a filler, a fixed line said alone); from the first sentence that is not, the rest of the reply goes to the voice
+        exactly as before. `llm_node` hands over one whole sentence per chunk, which is what is looked up; a chunk that is anything else is a
+        miss. A listed line that is not cached yet is rendered in the background for next time."""
+        if self.voice_cache is None:
+            return Agent.default.tts_node(self, text, model_settings)
+        return self._tts_with_cache(text, model_settings)
+
+    async def _tts_with_cache(self, text: AsyncIterable[str], model_settings):
+        cache = self.voice_cache
+        source = text.__aiter__()
+        async for chunk in source:
+            frames = None
+            try:
+                frames = cache.get(chunk)
+                if frames is None:
+                    cache.want(chunk)
+            except Exception:  # noqa: BLE001 - the cache must never cost the candidate a sentence
+                logger.debug("voice cache lookup failed", exc_info=True)
+                frames = None
+            if frames is None:
+                voice = Agent.default.tts_node(self, _chain(chunk, source), model_settings)
+                try:
+                    async for frame in voice:
+                        yield frame
+                finally:
+                    await voice.aclose()        # an interrupted reply closes the voice's stream at once, as it would without the cache
+                return
+            for frame in frames:
+                yield frame
 
     async def on_enter(self) -> None:
         # The interviewer may be in the room long before the candidate: it greets only once the round has started (their browser said
@@ -141,15 +181,34 @@ class InterviewerAgent(Agent):
 
 
 class LiveKitSpeaker:
-    def __init__(self, session: AgentSession, ctx: JobContext) -> None:
+    def __init__(self, session: AgentSession, ctx: JobContext, cache: Any = None) -> None:
         self.session = session
         self.ctx = ctx
+        self.cache = cache                  # voice_cache.VoiceCache, or None (the default): every line is synthesised
 
     def reply(self) -> None:
         self.session.generate_reply()
 
+    def _cached(self, text: str) -> dict[str, Any]:
+        """`{"audio": frames}` for `session.say` when the line is in the voice cache, else `{}` (normal synthesis). Never raises."""
+        if self.cache is None:
+            return {}
+        try:
+            frames = self.cache.get(text)
+            if frames is None:
+                self.cache.want(text)
+                return {}
+            return {"audio": self.cache.frames(frames)}
+        except Exception:  # noqa: BLE001 - the cache must never cost the candidate a line
+            logger.debug("voice cache lookup failed", exc_info=True)
+            return {}
+
     async def say(self, text: str) -> None:
-        await self.session.say(text, allow_interruptions=False).wait_for_playout()
+        await self.session.say(text, allow_interruptions=False, **self._cached(text)).wait_for_playout()
+
+    def voice_usage(self) -> dict[str, Any]:
+        """What the speech-to-text and the voice have metered so far in this process (livekit-agents `AgentSession.usage`), for the cost record."""
+        return voice_usage_of(getattr(self.session, "usage", None))
 
     def set_endpointing_min_delay(self, seconds: float) -> None:
         """Change the short endpointing wait while the session runs (`AgentSession.update_options`, livekit-agents 1.8.7: it rebuilds the audio
@@ -159,7 +218,7 @@ class LiveKitSpeaker:
     def backchannel(self, text: str) -> None:
         """"Mm-hmm." while the candidate is mid-thought: not waited on, cut off the moment they go on, and never added to the
         conversation (no conversation_item_added, so the run never records it as a turn)."""
-        self.session.say(text, allow_interruptions=True, add_to_chat_ctx=False)
+        self.session.say(text, allow_interruptions=True, add_to_chat_ctx=False, **self._cached(text))
 
     async def wait_for_playout(self) -> None:
         handle = self.session.current_speech
@@ -246,6 +305,14 @@ def wire_session_events(session: AgentSession, run: InterviewRun) -> None:
     @session.on("user_input_transcribed")
     def _heard(ev) -> None:
         run.on_user_transcript(ev.transcript, bool(ev.is_final), float(ev.created_at))
+
+    @session.on("session_usage_updated")
+    def _usage(ev) -> None:
+        # Speech-to-text seconds and voice characters as the library meters them, for the cost record (cost.py). Never a reason to disturb a round.
+        try:
+            run.on_voice_usage(getattr(ev, "usage", None))
+        except Exception:  # noqa: BLE001
+            logger.debug("could not record the voice usage", exc_info=True)
 
     @session.on("error")
     def _error(ev) -> None:

@@ -19,7 +19,7 @@ Client for the candidate's interview booking lifecycle (list, book, reschedule, 
 
 ## Side Effects
 
-- Mutations invalidate sessions and `["loops"]`; `goLive` mints a LiveKit token; `warmLive` is best effort; `endLive` is idempotent.
+- Mutations invalidate sessions and `["loops"]`; booking and cancelling also invalidate `["auth","me"]`, so the trial rounds left stay current; `goLive` mints a LiveKit token; `warmLive` is best effort; `endLive` is idempotent.
 
 ## Verification
 

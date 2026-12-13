@@ -70,6 +70,9 @@ describe("users", () => {
       emailVerified: false,
       hasPassword: false,
       hasGoogle: true,
+      // Interview access as the server sees it: a plain USER has none while the self-serve trial is off (the default).
+      canInterview: false,
+      trialRoundsLeft: null,
     });
   });
 

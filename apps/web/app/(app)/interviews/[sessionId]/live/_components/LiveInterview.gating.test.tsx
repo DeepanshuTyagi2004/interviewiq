@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 
 const push = vi.fn();
+// The readiness poll needs a QueryClient; these tests never read its answer.
+vi.mock("@/features/interview-live/session/useInterviewerReadiness", () => ({ useInterviewerReadiness: () => true }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
 const useLiveState = vi.fn();
 const useSessionInfo = vi.fn(() => ({ data: { liveAvailable: true }, isLoading: false }));

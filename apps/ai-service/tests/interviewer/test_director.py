@@ -79,8 +79,16 @@ def test_workspace_triggers_are_coalesced_into_one_run_per_gap_and_urgent_ones_s
     assert d.runs == 3 and len(started) == 3
 
 
-def test_the_brief_meta_carries_the_stamp_of_when_the_run_was_asked_for():
+def test_the_brief_meta_carries_the_stamp_of_when_its_request_was_built():
+    """(audit section 3, 2026-12-12) The stamp was taken when the run was asked for; the pacing can hold a run, and the request then holds every turn
+    spoken meanwhile, so a brief that had seen everything was dated late and dropped. Turns spoken while the model writes still age it."""
     got = []
+    n = {"turns": 4}
+
+    class SlowChat(FakeChat):
+        async def json(self, messages, *a, **k):
+            n["turns"] = 9                       # they speak while the model writes: the brief has NOT seen these
+            return await super().json(messages, *a, **k)
 
     async def build():
         return [{"role": "user", "content": "x"}]
@@ -89,14 +97,36 @@ def test_the_brief_meta_carries_the_stamp_of_when_the_run_was_asked_for():
         got.append(meta["stamp"])
 
     async def run():
-        n = {"turns": 4}
-        d = Director(FakeChat(briefs=[{"for_position": 1}]), build, on_brief, stamp=lambda: n["turns"])
+        d = Director(SlowChat(briefs=[{"for_position": 1}]), build, on_brief, stamp=lambda: n["turns"])
         d.trigger({"turns"})
-        n["turns"] = 9                           # they speak while the run is in flight
+        n["turns"] = 6                           # they speak after the run was asked for and before its request is built: the brief HAS seen these
         await d.idle()
 
     asyncio.run(run())
-    assert got == [4]
+    assert got == [6]
+
+
+def test_a_run_held_by_the_pacing_is_stamped_when_it_starts_and_each_run_gets_its_own_stamp():
+    got = []
+    n = {"turns": 1}
+
+    async def build():
+        return [{"role": "user", "content": "x"}]
+
+    async def on_brief(brief, meta):
+        got.append(meta["stamp"])
+
+    async def run():
+        d = Director(FakeChat(briefs=[{"for_position": 1}] * 2), build, on_brief, gap_for=lambda r: 0.05, stamp=lambda: n["turns"])
+        d.trigger({"turns"})
+        await d.idle()
+        d.trigger({"turns"})                     # asked at once, held by the gap
+        await asyncio.sleep(0.01)
+        n["turns"] = 5                           # spoken while it waits: in the request when it is built
+        await d.idle()
+
+    asyncio.run(run())
+    assert got == [1, 5]
 
 
 def test_the_brief_carries_the_candidates_current_approach():
@@ -199,7 +229,8 @@ def test_a_callback_that_raises_does_not_kill_the_loop():
     assert seen == [1, 2]
 
 
-def test_a_workspace_only_run_waits_for_something_worth_reading_or_sixty_seconds():
+def test_a_workspace_only_wake_with_nothing_worth_reading_is_dropped_at_the_staleness_limit_and_never_run():
+    """Audit 2026-12-12 (C2): keystrokes alone never buy a run. The staleness limit used to run it after 60 s; now it is dropped there."""
     from app.interviewer.director import STALE_RUN_S
     tm, worth = _Time(), {"yes": False}
 
@@ -210,8 +241,8 @@ def test_a_workspace_only_run_waits_for_something_worth_reading_or_sixty_seconds
         await d.idle()
         t0 = tm.t
         d.trigger({"workspace"})
-        await d.idle()                                   # nothing worth reading: it waits out the staleness limit
-        stale_wait = tm.t - t0
+        await d.idle()                                   # nothing worth reading: it waits out the staleness limit, then is dropped
+        stale_wait, runs_after_drop = tm.t - t0, d.runs
         worth["yes"] = True
         t1 = tm.t
         d.trigger({"workspace"})
@@ -221,9 +252,65 @@ def test_a_workspace_only_run_waits_for_something_worth_reading_or_sixty_seconds
         t2 = tm.t
         d.trigger({"item"})
         await d.idle()                                   # urgent: never filtered
-        return d, stale_wait, gap_wait, tm.t - t2
-    d, stale_wait, gap_wait, urgent_wait = asyncio.run(go())
-    assert d.runs == 4 and stale_wait >= STALE_RUN_S - 1 and gap_wait <= 13 and urgent_wait == 0
+        return d, stale_wait, runs_after_drop, gap_wait, tm.t - t2
+    d, stale_wait, runs_after_drop, gap_wait, urgent_wait = asyncio.run(go())
+    assert runs_after_drop == 1 and d.dropped_wakes == 1 and stale_wait >= STALE_RUN_S - 1
+    assert d.runs == 3 and gap_wait <= 13 and urgent_wait == 0
+
+
+def test_a_candidate_turn_with_nothing_worth_reading_still_runs_at_the_staleness_limit():
+    from app.interviewer.director import STALE_RUN_S
+    tm = _Time()
+
+    async def go():
+        d = _director(FakeChat(briefs=[{"for_position": 1}] * 3), tm, gap_for=lambda r: 12.0, worth_running=lambda r: False)
+        d.trigger({"turns"})
+        await d.idle()
+        t0 = tm.t
+        d.trigger({"turns", "workspace"})                # a turn is among the reasons: the limit still runs it
+        await d.idle()
+        return d, tm.t - t0
+    d, waited = asyncio.run(go())
+    assert d.runs == 2 and d.dropped_wakes == 0 and waited >= STALE_RUN_S - 1
+
+
+def test_a_reason_that_arrives_while_a_keystroke_wake_waits_is_not_lost_with_it():
+    tm, worth = _Time(), {"yes": False}
+
+    async def go():
+        d = _director(FakeChat(briefs=[{"for_position": 1}] * 3), tm, gap_for=lambda r: 0.0 if "item" in r else 12.0, worth_running=lambda r: worth["yes"])
+        d.trigger({"workspace"})
+        await d.idle()
+        d.trigger({"workspace"})
+        await asyncio.sleep(0)                           # the loop is pacing the keystroke wake
+        d.trigger({"item"})                              # a real change of state merges in: urgent, so it runs at once
+        await d.idle()
+        return d
+    d = asyncio.run(go())
+    assert d.runs == 2 and d.dropped_wakes == 0
+
+
+def test_the_brief_is_asked_with_the_configured_output_cap():
+    from app.interviewer.director import DEFAULT_MAX_TOKENS
+    seen = []
+
+    class Capped(FakeChat):
+        async def json(self, messages, schema_name, schema, max_tokens=3000):
+            seen.append(max_tokens)
+            return await super().json(messages, schema_name, schema, max_tokens)
+
+    async def go():
+        async def nothing(brief, meta):
+            return None
+
+        async def messages():
+            return []
+        for cap in (None, 1234):
+            d = Director(Capped(briefs=[{"for_position": 1}]), messages, nothing, max_tokens=cap)
+            d.trigger({"turns"})
+            await d.idle()
+    asyncio.run(go())
+    assert seen == [DEFAULT_MAX_TOKENS, 1234]
 
 
 def test_turn_carries_content_on_twelve_ordinary_turns():

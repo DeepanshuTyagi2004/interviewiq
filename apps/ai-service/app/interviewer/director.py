@@ -30,6 +30,9 @@ RETRY_REASONS = frozenset({"item", "flow", "conduct"})
 # (03bc5a6f: 55 runs in 13 min; triggers were turns 25, workspace 17, both 5, and the 12 s gap alone cut only 35-40 % of them; the workspace-only
 # briefs repeated the one before: same goal, same move).
 STALE_RUN_S = 60.0
+# The brief's output cap when the caller gives none (the worker passes INTERVIEWER_DIRECTOR_MAX_TOKENS). It was the client's default 3000; stored
+# replies are 424-1210 tokens with reasoning "low" (audit 2026-12-12, C2). A reply cut by the cap is lost, so this keeps headroom.
+DEFAULT_MAX_TOKENS = 2000
 # After this many failures in a row the director waits before the next run instead of re-hitting the API on every trigger: base, doubling, capped.
 BACKOFF_AFTER = 2
 BACKOFF_BASE_S = 30.0
@@ -75,20 +78,21 @@ class Director:
                  on_failure: Callable[[str], Awaitable[None]] | None = None,
                  gap_for: Callable[[set[str]], float] | None = None, stamp: Callable[[], Any] | None = None,
                  worth_running: Callable[[set[str]], bool] | None = None, clock: Callable[[], float] = time.monotonic,
-                 sleep: Callable[[float], Awaitable[None]] = asyncio.sleep) -> None:
+                 sleep: Callable[[float], Awaitable[None]] = asyncio.sleep, max_tokens: int | None = None) -> None:
         self.chat = chat
+        self.max_tokens = int(max_tokens) if max_tokens else DEFAULT_MAX_TOKENS
+        self.dropped_wakes = 0              # keystroke-only wakes dropped at the staleness limit (see _pace)
         self.build_messages = build_messages
         self.on_brief = on_brief
         self.on_failure = on_failure
         self.gap_for = gap_for              # None: no pacing at all (tests): no gap, no worth check, no back-off; the run passes `default_gap`
         self.worth_running = worth_running  # non-urgent reasons run only when this says something worth reading changed (or STALE_RUN_S passed)
-        self.stamp = stamp                  # called as a run starts; its value goes to on_brief's meta ("stamp"): what the conversation looked like when it was asked
+        self.stamp = stamp                  # called as a run's request is built; its value goes to on_brief's meta ("stamp"): what the conversation looked like to this brief
         self._clock, self._sleep = clock, sleep
         self._last_started: float | None = None
         self._backoff_until = 0.0
         self._retried: set[str] = set()
         self._pending: set[str] = set()
-        self._asked_stamp: Any = None
         self._task: asyncio.Task | None = None
         self.runs = 0
         self.failures = 0
@@ -98,8 +102,6 @@ class Director:
     def trigger(self, reasons: set[str]) -> None:
         if not reasons:
             return
-        if not self._pending and self.stamp is not None:
-            self._asked_stamp = self.stamp()      # what the conversation looked like when this run was ASKED for (not when the pacing let it start)
         self._pending |= set(reasons)
         if self._task is None or self._task.done():
             self._task = asyncio.create_task(self._loop())
@@ -116,22 +118,35 @@ class Director:
                 await self._sleep(min(wait, 1.0))
                 continue
             if (self.worth_running is not None and self._last_started is not None and not reasons & URGENT_REASONS
-                    and now - self._last_started < STALE_RUN_S and not self.worth_running(reasons)):
-                await self._sleep(1.0)
-                continue
+                    and not self.worth_running(reasons)):
+                if now - self._last_started < STALE_RUN_S:
+                    await self._sleep(1.0)
+                    continue
+                if reasons <= {"workspace"}:
+                    # Keystrokes alone never buy a run (audit 2026-12-12, C2): the staleness limit used to let a wake that only the workspace asked
+                    # for run after 60 s although the code had not changed in any way worth reading. It is dropped; the next edit asks again and is
+                    # measured against the code the last brief read, so small edits add up. A candidate turn still runs at the limit.
+                    self._pending -= {"workspace"}
+                    self.dropped_wakes += 1
+                    return
             return
 
     async def _loop(self) -> None:
         while self._pending:
             if self.gap_for is not None:
                 await self._pace()
+                if not self._pending:
+                    break                   # the only reason was dropped (a keystroke-only wake with nothing worth reading)
             reasons, self._pending = self._pending, set()
             started = time.perf_counter()
             self._last_started = self._clock()
-            stamp = self._asked_stamp if self.stamp is not None else None
+            # Stamped as the request is built, not when the run was asked for: the pacing can hold a run for seconds, and the request then holds every
+            # turn spoken meanwhile. Dating it from the ask called a brief that had seen everything late and dropped it (audit section 3, 2026-12-12).
+            # Taken before the build (which may wait on a board snapshot), so a turn that lands during the build can only make the brief look older.
+            stamp = self.stamp() if self.stamp is not None else None
             try:
                 messages = await self.build_messages()
-                data, usage = await self.chat.json(messages, "brief", BRIEF_SCHEMA)
+                data, usage = await self.chat.json(messages, "brief", BRIEF_SCHEMA, self.max_tokens)
                 brief = Brief.model_validate(data)
             except (ValidationError, Exception) as exc:  # noqa: BLE001 - never let a brief failure end the round
                 await self._failed(exc, reasons)

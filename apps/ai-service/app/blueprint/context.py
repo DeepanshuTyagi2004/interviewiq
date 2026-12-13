@@ -155,6 +155,16 @@ _EXTRA_PART = {
 }
 
 
+# An LLD round in which the candidate writes the core classes: a machine-coding round, or one whose name, format or topics ask for code.
+_CODE_PART = re.compile(r"machine[\s_-]*coding|working code|runnable|\bimplement(?:ation|ing|s)?\b|\bwrit(?:e|ing) (?:the |working |actual )?code\b"
+                        r"|\bcod(?:e|ing)\b|hands[\s-]*on", re.I)
+
+
+def has_code_part(rnd, fam: str) -> bool:
+    """Prep's decision for an LLD round (rules flag `code_part`, rounds/lld.CODE_YES / CODE_NO). Other families never ask: DSA always codes."""
+    return fam == "lld" and bool(_CODE_PART.search(" ".join([rnd.name or "", rnd.format or "", *rnd.topics])))
+
+
 def has_extra_part(rnd, fam: str) -> bool:
     pattern = _EXTRA_PART.get(fam if fam != "dsa" or rnd.type.value != "online-assessment" else "")
     return bool(pattern and pattern.search(" ".join([rnd.name or "", rnd.format or "", *rnd.topics])))
@@ -210,6 +220,7 @@ class Context:
     exclusions: set[str] = field(default_factory=set)
     culture: bool = False                      # the round also asks behavioural / company-principle questions
     extra_part: bool = False                   # the round also covers non-problem topics, asked as round questions
+    code_part: bool | None = None              # LLD only: the candidate writes the core classes (has_code_part); None for other families
 
     def summary(self) -> dict:
         return {
@@ -217,7 +228,7 @@ class Context:
             "level": self.level, "level_label": self.level_label, "difficulty_target": self.difficulty_target,
             "difficulty_window": [DIFFICULTIES[self.difficulty_window[0]], DIFFICULTIES[self.difficulty_window[1]]],
             "target_topics": sorted(self.target_topics), "named_problems": sorted(self.named_problems),
-            "exclusions": len(self.exclusions), "company": self.company, "behavioural_part": self.culture, "round_questions_part": self.extra_part,
+            "exclusions": len(self.exclusions), "company": self.company, "behavioural_part": self.culture, "round_questions_part": self.extra_part, "code_part": self.code_part,
         }
 
 
@@ -264,5 +275,5 @@ def build_context(req: BlueprintRunRequest, other_active_slugs: set[str] | None 
         company=req.session.company, company_key=company_key(req.session.company),
         named_problems={norm_title(p) for p in rnd.problems if p.strip()},
         exclusions=exclusions, culture=culture,
-        extra_part=extra,
+        extra_part=extra, code_part=has_code_part(rnd, fam) if fam == "lld" else None,
     )

@@ -284,6 +284,35 @@ def _complexity(a: dict) -> str:
     return ", ".join(x for x in (f"{t} time" if t and t != "?" else "", f"{sp} space" if sp and sp != "?" else "") if x)
 
 
+def _names(items: Any, limit: int = 6) -> list[str]:
+    return [n for n in (_clean(i.get("name")) for i in (items if isinstance(items, list) else []) if isinstance(i, dict)) if n][:limit]
+
+
+def _design_prose(key: dict) -> str:
+    """The expected answer of a design, LLD, behavioural or hiring-manager key as prose. Such a key is `{"base": {bank fields}, "must_cover": ...}`
+    (blueprint/answer_keys._extras_key) and its `expected_design` is an object (components / classes), never a string: read as a top-level string,
+    as this was until 2026-12-12, it was never found. A top-level string (an older shape) is still read."""
+    legacy = key.get("expected_design")
+    if isinstance(legacy, str) and legacy.strip():
+        return _first_sentences(_short(legacy, 400), 3)
+    base = key.get("base") if isinstance(key.get("base"), dict) else {}
+    out: list[str] = []
+    summary = base.get("strong_answer_summary")
+    if isinstance(summary, str) and summary.strip():
+        out.append(_first_sentences(_short(summary, 400), 3))
+    design = base.get("expected_design") if isinstance(base.get("expected_design"), dict) else (legacy if isinstance(legacy, dict) else {})
+    components, classes = _names(design.get("components")), _names(design.get("classes"))
+    if components:
+        out.append(f"A strong design has these parts: {', '.join(components)}.")
+        if isinstance(design.get("data_flow"), str) and design["data_flow"].strip():
+            out.append(_first_sentences(_short(design["data_flow"], 240), 1))
+    elif classes:
+        out.append(f"A strong design has these classes: {', '.join(classes)}.")
+        relationships = [_sentence(r) for r in design.get("relationships") or [] if isinstance(r, str) and _clean(r)][:2]
+        out += relationships
+    return " ".join(x for x in out if x)
+
+
 def _strong_from_key(reference: dict) -> str:
     """The reference answer as prose a candidate can read: best approach with its idea and complexity, a simpler accepted approach as a
     first step when the key has one, then at most two short key insights."""
@@ -307,8 +336,8 @@ def _strong_from_key(reference: dict) -> str:
             sname, sidea, scx = _clean(simpler.get("name")), _clean(simpler.get("idea")), _complexity(simpler)
             step = f"A good first step at this level: {sname}" + (f" — {sidea}" if sidea else "") + (f" ({scx})" if scx else "") + "."
             out.append(step)
-    elif isinstance(key.get("expected_design"), str) and key["expected_design"].strip():
-        out.append(_first_sentences(_short(key["expected_design"], 400), 3))
+    elif design := _design_prose(key):
+        out.append(design)
         if key.get("complexity_target"):
             out.append(f"Target complexity: {_clean(key['complexity_target'])}.")
     elif key.get("complexity_target"):

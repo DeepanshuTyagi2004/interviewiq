@@ -14,10 +14,11 @@ vi.mock("@/features/jobs", () => ({
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
 
 import { CommandMenu } from "./CommandMenu";
+import type { AppNavItem } from "./nav";
 
-const ITEMS = [
-  { label: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
-  { label: "Companies", href: "/jobs", icon: Building2 },
+const ITEMS: AppNavItem[] = [
+  { label: "Dashboard", href: "/dashboard", icon: LayoutDashboard, group: "main" },
+  { label: "Companies", href: "/jobs", icon: Building2, group: "main" },
 ];
 
 describe("CommandMenu", () => {

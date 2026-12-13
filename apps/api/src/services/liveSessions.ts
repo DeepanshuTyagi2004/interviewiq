@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { InterviewSessionRow, LiveSummary } from "../db/pg/schema.js";
 import type { SessionStatus } from "../domain/enums.js";
 import { sessionRoundMinutes } from "../domain/liveRound.js";
+import { DEFAULT_PREFERENCES, type Preferences } from "../domain/preferences.js";
 import type { AiServiceClient } from "../integrations/aiService/client.js";
 import type { AgentRooms, LiveKitTokenService } from "../integrations/livekit.js";
 import { errorMessage } from "../lib/errors.js";
@@ -35,6 +36,8 @@ export const LiveEndBody = z.object({
 
 /** No re-dispatch until the interviewer had this long to join after go-live (or after the last dispatch). */
 export const REDISPATCH_AFTER_MS = 30_000;
+/** Warm-up dispatches one session may start per rolling hour unless configured (WARM_DISPATCHES_PER_HOUR). */
+export const DEFAULT_WARM_DISPATCHES_PER_HOUR = 6;
 
 /** Go-live / resume response. url + token are null when the session is not (yet) live. */
 export interface LiveSessionResponse {
@@ -54,7 +57,7 @@ export interface WarmResponse {
   warming: boolean;
 }
 
-type DispatchOutcome = "dispatched" | "already_there" | "failed";
+type DispatchOutcome = "dispatched" | "already_there" | "failed" | "limited";
 /** Who asked for the interviewer: named in the log so a line says which step it belongs to. */
 type DispatchSource = "warm" | "go-live";
 
@@ -64,7 +67,6 @@ type DispatchSource = "warm" | "go-live";
  * live interviewer is unavailable (LIVE_INTERVIEWER_AVAILABLE=false), so no room is ever empty.
  */
 export class LiveSessionService {
-  private readonly lastDispatch = new Map<string, number>();
   private readonly dispatching = new Map<string, Promise<DispatchOutcome>>();
 
   constructor(
@@ -79,6 +81,9 @@ export class LiveSessionService {
     private readonly background: BackgroundTasks | null = null,
     private readonly access: InterviewAccess,
     private readonly aiService: Pick<AiServiceClient, "health"> | null = null,
+    /** The candidate's stored preferences (Mongo); the live context carries language, voice and pace from them. */
+    private readonly preferences: { get(userId: string): Promise<Pick<Preferences, "interview">> } | null = null,
+    private readonly options: { warmDispatchesPerHour: number } = { warmDispatchesPerHour: DEFAULT_WARM_DISPATCHES_PER_HOUR },
   ) {}
 
   /**
@@ -117,6 +122,8 @@ export class LiveSessionService {
     if (s.status !== "PREP_READY") {
       throw InterviewSessionError.conflict("session_not_ready", "session must be PREP_READY to go live");
     }
+    // The rolling 24-hour cap on live rounds (LIVE_ROUNDS_PER_DAY_CAP): only a new round counts, a resume returned above.
+    await this.access.assertCanGoLive(candidateId);
     const updated = await this.sessions.transitionStatus(sessionId, "PREP_READY", "LIVE_IN_PROGRESS", {
       liveStartedAt: new Date(),
       livekitRoom: this.liveKit.roomName(sessionId),
@@ -150,7 +157,8 @@ export class LiveSessionService {
     const s = await this.requireOwned(candidateId, sessionId);
     const eligible = s.status === "LIVE_IN_PROGRESS" || (s.status === "PREP_READY" && this.live.isAvailableFor(candidateId));
     if (!eligible) return { warming: false };
-    return { warming: (await this.dispatchUnlessPresent(sessionId, "warm")) !== "failed" };
+    const outcome = await this.dispatchUnlessPresent(sessionId, "warm");
+    return { warming: outcome === "dispatched" || outcome === "already_there" };
   }
 
   /** The round and a minimal profile for the interviewer worker; only while the session is live. */
@@ -161,7 +169,9 @@ export class LiveSessionService {
     if (s.status !== "LIVE_IN_PROGRESS" && s.status !== "PREP_READY") {
       throw InterviewSessionError.conflict("session_not_live", "the session is not live");
     }
-    const [{ firstName, profile }, company] = await Promise.all([this.prep.liveContext(s), this.companies?.findBySlug(s.company) ?? null]);
+    const [{ firstName, profile }, company, preferences] = await Promise.all([
+      this.prep.liveContext(s), this.companies?.findBySlug(s.company) ?? null, this.interviewPreferences(s.candidateId),
+    ]);
     return {
       session_id: s.id,
       candidate_id: s.candidateId,
@@ -176,7 +186,20 @@ export class LiveSessionService {
         duration_mins: s.prepBriefing?.duration_mins ?? sessionRoundMinutes(s),
       },
       profile,
+      // How the candidate asked to be interviewed (Settings): resolved over the defaults, so all three are always present.
+      preferences,
     };
+  }
+
+  /** Language, voice and pace from the candidate's settings. A failed read must not stop a round: it falls back to the defaults. */
+  private async interviewPreferences(candidateId: string): Promise<Pick<Preferences["interview"], "language" | "voice" | "pace">> {
+    let interview = DEFAULT_PREFERENCES.interview;
+    try {
+      interview = (await this.preferences?.get(candidateId))?.interview ?? interview;
+    } catch (err) {
+      this.log?.warn(`interview preferences unreadable for candidate ${candidateId}, using defaults: ${errorMessage(err)}`);
+    }
+    return { language: interview.language, voice: interview.voice, pace: interview.pace };
   }
 
   /** The interviewer worker ends the round (idempotent). */
@@ -229,17 +252,23 @@ export class LiveSessionService {
     return { status: to, endedReason: reason, alreadyEnded: false };
   }
 
-  /** Whether LiveKit took the dispatch. A refused one is not remembered, so the next resume or warm-up tries again. */
-  private async dispatch(sessionId: string): Promise<boolean> {
-    if (!this.rooms) return false;
+  /**
+   * Whether LiveKit took the dispatch. The 30 s guard is claimed on the session row first (`lastDispatchAt`), so a second API
+   * replica or a restarted one sees it; a refused dispatch gives the claim back, so the next resume or warm-up tries again.
+   */
+  private async dispatch(sessionId: string): Promise<"dispatched" | "claimed_elsewhere" | "refused"> {
+    if (!this.rooms) return "refused";
+    const at = new Date();
+    const claim = await this.sessions.claimDispatch(sessionId, at, REDISPATCH_AFTER_MS);
+    if (!claim) return "claimed_elsewhere";
     try {
       await this.rooms.dispatchAgent(sessionId);
-      this.lastDispatch.set(sessionId, Date.now());
-      return true;
+      return "dispatched";
     } catch (err) {
       // The candidate still gets a token and enters; the next resume checks the room and dispatches again.
       this.log?.warn(`interviewer dispatch failed for session ${sessionId}: ${errorMessage(err)}`);
-      return false;
+      await this.sessions.releaseDispatch(sessionId, at, claim.previous).catch(() => undefined);
+      return "refused";
     }
   }
 
@@ -255,18 +284,21 @@ export class LiveSessionService {
   /**
    * Dispatch the interviewer unless one is in the room, is already on its way, or was dispatched in the last 30 s. A failed
    * presence check does not stop the dispatch: a second interviewer leaves by itself (the worker's guard), a missing one cannot.
+   * A warm-up (the instructions page, before the round is live) is also held to a small number of dispatches per session per
+   * hour, so a page left polling cannot keep starting interviewers for a round nobody enters; go-live is never limited.
    */
   private async dispatchIfAbsent(sessionId: string, source: DispatchSource): Promise<DispatchOutcome> {
     if (!this.rooms) return "failed";
-    const { outcome, why } = await this.decide(sessionId);
+    const { outcome, why } = await this.decide(sessionId, source);
     const said = outcome === "already_there" ? "skipped" : outcome;
     this.log?.info(`interviewer for session ${sessionId} (${source}): ${said}, ${why}`);
     return outcome;
   }
 
-  private async decide(sessionId: string): Promise<{ outcome: DispatchOutcome; why: string }> {
-    const last = this.lastDispatch.get(sessionId);
-    if (last !== undefined && Date.now() - last < REDISPATCH_AFTER_MS) return { outcome: "already_there", why: "dispatched under 30 s ago" };
+  private async decide(sessionId: string, source: DispatchSource): Promise<{ outcome: DispatchOutcome; why: string }> {
+    const recent = { outcome: "already_there" as const, why: "dispatched under 30 s ago" };
+    const last = (await this.sessions.findById(sessionId))?.lastDispatchAt?.getTime();
+    if (last !== undefined && Date.now() - last < REDISPATCH_AFTER_MS) return recent;
     // Both questions at once: this runs before the candidate gets a token. A failed answer is not a "no" that hides a "yes" from the other.
     const [inRoom, pending] = await Promise.allSettled([this.rooms!.hasAgent(sessionId), this.rooms!.hasDispatch(sessionId)]);
     const failed = [inRoom, pending].filter((r): r is PromiseRejectedResult => r.status === "rejected");
@@ -275,7 +307,12 @@ export class LiveSessionService {
     }
     if (inRoom.status === "fulfilled" && inRoom.value) return { outcome: "already_there", why: "interviewer in the room" };
     if (pending.status === "fulfilled" && pending.value) return { outcome: "already_there", why: "interviewer dispatch pending" };
-    return (await this.dispatch(sessionId))
+    if (source === "warm" && !(await this.sessions.claimWarmDispatch(sessionId, new Date(), this.options.warmDispatchesPerHour))) {
+      return { outcome: "limited", why: `warm-up limit reached (${this.options.warmDispatchesPerHour} per hour)` };
+    }
+    const sent = await this.dispatch(sessionId);
+    if (sent === "claimed_elsewhere") return recent;
+    return sent === "dispatched"
       ? { outcome: "dispatched", why: "none in the room" }
       : { outcome: "failed", why: "LiveKit refused the dispatch" };
   }
@@ -283,7 +320,7 @@ export class LiveSessionService {
   /** On resume: dispatch again when the room has no interviewer (the worker crashed), never twice in 30 s. */
   private async ensureAgent(s: InterviewSessionRow): Promise<void> {
     if (!this.rooms) return;
-    const since = Math.max(s.liveStartedAt?.getTime() ?? 0, this.lastDispatch.get(s.id) ?? 0);
+    const since = Math.max(s.liveStartedAt?.getTime() ?? 0, s.lastDispatchAt?.getTime() ?? 0);
     if (Date.now() - since < REDISPATCH_AFTER_MS) return;
     try {
       if (!(await this.rooms.hasAgent(s.id))) await this.dispatch(s.id);

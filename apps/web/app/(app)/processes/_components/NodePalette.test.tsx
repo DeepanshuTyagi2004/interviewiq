@@ -39,6 +39,15 @@ describe("NodePalette", () => {
     }
   });
 
+  it("says on each round card which interviewer format runs it", () => {
+    render(<NodePalette {...props} />);
+    expect(screen.getByRole("button", { name: "Add Python engineering" })).toHaveTextContent("Runs as a low-level design interview");
+    expect(screen.getByRole("button", { name: "Add SQL query reasoning" })).toHaveTextContent("Runs as a coding (DSA) interview");
+    expect(screen.getByRole("button", { name: "Add Machine coding" })).not.toHaveTextContent("Runs as a");
+    const info = NODE_PRESETS.find((node) => node.kind === "info")!;
+    expect(screen.getByRole("button", { name: `Add ${info.label}` })).not.toHaveTextContent("Runs as a");
+  });
+
   it("finds technology, topics, and multiword matches, and clears search", async () => {
     const user = userEvent.setup();
     render(<NodePalette {...props} />);

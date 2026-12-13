@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_AUTH_RATE_LIMITS, FixedWindowRateLimiter } from "../../src/http/rateLimit.js";
+import { createInterviewRateLimiters, DEFAULT_AUTH_RATE_LIMITS, DEFAULT_INTERVIEW_RATE_LIMITS, FixedWindowRateLimiter } from "../../src/http/rateLimit.js";
 
 function clock(start = 1_000_000) {
   let t = start;
@@ -50,5 +50,30 @@ describe("FixedWindowRateLimiter", () => {
       forgotPassword: { limit: 5, windowMs: 60 * 60_000 },
       resendVerification: { limit: 5, windowMs: 60 * 60_000 },
     });
+  });
+});
+
+describe("the per-user interview limiters", () => {
+  it("ship generous defaults: a person using the pages never meets them", () => {
+    expect(DEFAULT_INTERVIEW_RATE_LIMITS).toEqual({
+      booking: { limit: 20, windowMs: 60 * 60_000 },
+      reschedule: { limit: 30, windowMs: 60 * 60_000 },
+      prepRetry: { limit: 20, windowMs: 60 * 60_000 },
+      warm: { limit: 60, windowMs: 10 * 60_000 },
+      readinessWithSession: { limit: 600, windowMs: 10 * 60_000 },
+      goLive: { limit: 60, windowMs: 10 * 60_000 },
+    });
+  });
+
+  it("count each endpoint and each user on their own", () => {
+    const c = clock();
+    const limits = { ...DEFAULT_INTERVIEW_RATE_LIMITS, booking: { limit: 1, windowMs: 60_000 }, goLive: { limit: 1, windowMs: 60_000 } };
+    const rl = createInterviewRateLimiters(limits, c.now);
+    expect(rl.booking.hit("u1").allowed).toBe(true);
+    expect(rl.booking.hit("u1")).toEqual({ allowed: false, retryAfterSeconds: 60 });
+    expect(rl.booking.hit("u2").allowed).toBe(true); // another user
+    expect(rl.goLive.hit("u1").allowed).toBe(true); // another endpoint
+    c.advance(60_000);
+    expect(rl.booking.hit("u1").allowed).toBe(true);
   });
 });

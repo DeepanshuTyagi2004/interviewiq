@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { InterviewSessionRow, JobDescriptionRow, LoopRow, UserRow } from "../../src/db/pg/schema.js";
 import { MOCK_ROUND_MINUTES } from "../../src/domain/liveRound.js";
-import { fingerprint, PREP_VERSION, profileProjection, resolveRound } from "../../src/services/blueprintPrep.js";
+import { fingerprint, LIVE_PROFILE_LIMITS, liveProfile, PREP_VERSION, profileProjection, resolveRound } from "../../src/services/blueprintPrep.js";
 import { createTestEnv, createUser, type TestEnv } from "../support/harness.js";
 import { AI, seedJd, seedSession } from "../routes/helpers.js";
 
@@ -72,6 +72,31 @@ describe("inputs", () => {
     expect(p.experience.map((e) => e.internship)).toEqual([false, true]);
     expect(p.years_experience).toBe(new Date().getFullYear() - 2023);
     expect(p.coding).toMatchObject({ total_solved: 35, easy: 10, medium: 20, hard: 5 });
+  });
+
+  it("the live profile adds a short, bounded view of each project and job, and nothing private (audit 2026-12-12)", () => {
+    const long = "Built the payouts retry pipeline. ".repeat(30);
+    const p = profileProjection({
+      level: "sde1", fullName: "Asha", email: "a@x.com", phone: "999", location: "Delhi", headline: "Backend dev", targetRole: null, education: [],
+      experience: [
+        { company: "Razorpay", title: "Software Engineer", startDate: "2023", endDate: "Present", location: "Bengaluru", bullets: [long] },
+        ...Array.from({ length: 7 }, (_, i) => ({ company: `Co ${i}`, title: "SDE Intern", startDate: "2022", endDate: "2022", location: null, bullets: [] })),
+      ],
+      projects: Array.from({ length: 8 }, (_, i) => ({ name: `Project ${i}`, description: i === 0 ? long : "Splits bills",
+        tech: ["Spring", "Postgres", "Redis", "Kafka", "Docker", "React", "AWS"], bullets: null, link: "http://x" })),
+      skills: ["Java"], achievements: ["Won a hackathon"], detectedLinks: { github: "g", leetcode: null, linkedin: null },
+    } as never, new Map());
+    const live = liveProfile(p);
+    expect(live.projects).toHaveLength(8);                                        // names stay as they were: every listed project
+    expect(live.project_details).toHaveLength(LIVE_PROFILE_LIMITS.projects);
+    expect(live.project_details[0]).toMatchObject({ name: "Project 0", stack: ["Spring", "Postgres", "Redis", "Kafka", "Docker", "React"] });
+    expect(live.project_details[0]!.summary!.length).toBeLessThanOrEqual(LIVE_PROFILE_LIMITS.summaryChars);
+    expect(live.project_details[1]!.summary).toBe("Splits bills");
+    expect(live.experience).toHaveLength(LIVE_PROFILE_LIMITS.experience);
+    expect(live.experience[0]).toMatchObject({ title: "Software Engineer", company: "Razorpay", internship: false });
+    expect(live.experience[0]!.summary!.length).toBeLessThanOrEqual(LIVE_PROFILE_LIMITS.summaryChars);
+    expect(Object.keys(live.experience[0]!).sort()).toEqual(["company", "internship", "summary", "title"]);   // no dates, no location
+    expect(JSON.stringify(live)).not.toMatch(/a@x\.com|999|Delhi|Bengaluru|http:\/\/x|hackathon|2023|score|rank/i);
   });
 
   it("resolves the round from the practice snapshot, then the loop node, then the brief", () => {
