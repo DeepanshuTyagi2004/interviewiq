@@ -566,6 +566,7 @@ export interface paths {
         /**
          * Book an interview session for a JD + round + slot (status SCHEDULED).
          * @description Creates a session for the selected job description, round type, and slot. The JD must resolve to a real, enabled company/role/level (CompanyRoleConfig) and the round type must be a valid `RoundType`. Prep is scheduled automatically — the session starts as `SCHEDULED` and the backend generates the plan shortly before the slot.
+         *     Usage limits, all server-enforced: while a round of the same JD and round type is in its retake cooldown, a plain (non-loop) booking is refused with `round_cooldown`, the same error a loop booking gets (`PLAIN_BOOKING_COOLDOWN_ENFORCED`, default on). A user may hold at most `OPEN_BOOKINGS_CAP` (default 5; 0 = no cap; admins exempt) bookings that have not started. With `SELF_SERVE_TRIAL_ROUNDS` above 0 a plain USER may book that many rounds in total (default 0: only CANDIDATE and ADMIN may book). A per-user rate limit answers 429 `rate_limited`.
          *
          */
         post: operations["createInterviewSession"];
@@ -679,7 +680,7 @@ export interface paths {
         put?: never;
         /**
          * Start (or resume) the live interview; mints a LiveKit join token.
-         * @description Moves a PREP_READY session to LIVE_IN_PROGRESS and mints a fresh LiveKit join token. Idempotent while already LIVE_IN_PROGRESS — returns a fresh token for the same room without altering session state. Only the owning candidate may call this. Refused with 409 `live_unavailable` while the live interviewer is unavailable to this user (`InterviewSession.liveAvailable` is false), and 409 `session_not_ready` unless PREP_READY. Going live marks the blueprint's problems as seen, so later blueprints never repeat them, and dispatches the interviewer agent into the room.
+         * @description Moves a PREP_READY session to LIVE_IN_PROGRESS and mints a fresh LiveKit join token. Idempotent while already LIVE_IN_PROGRESS — returns a fresh token for the same room without altering session state. Only the owning candidate may call this. Refused with 409 `live_unavailable` while the live interviewer is unavailable to this user (`InterviewSession.liveAvailable` is false), and 409 `session_not_ready` unless PREP_READY. Going live marks the blueprint's problems as seen, so later blueprints never repeat them, and dispatches the interviewer agent into the room. A user may start at most `LIVE_ROUNDS_PER_DAY_CAP` live rounds in a rolling 24 hours (default 5; 0 = no cap; admins exempt): a new round over it is refused with 429 `live_rounds_limit`, whose message says when the next may start. A resume of a round that is already live is never refused by the cap.
          *
          */
         post: operations["goLiveInterviewSession"];
@@ -1382,7 +1383,7 @@ export interface paths {
         put?: never;
         /**
          * Get the interviewer into the room while the candidate reads the instructions.
-         * @description Best effort and idempotent. For a PREP_READY round the live interviewer is available for (or one that is already LIVE_IN_PROGRESS) it dispatches the interviewer into the room unless one is already there or on its way, so the interviewer is waiting when the candidate enters. It changes nothing else: no status change, no seen problems, no clock. Any other round answers `warming: false`. Only the owning candidate may call this.
+         * @description Best effort and idempotent. For a PREP_READY round the live interviewer is available for (or one that is already LIVE_IN_PROGRESS) it dispatches the interviewer into the room unless one is already there or on its way, so the interviewer is waiting when the candidate enters. It changes nothing else: no status change, no seen problems, no clock. Any other round answers `warming: false`. Only the owning candidate may call this. Dispatches are bounded and the bound is stored on the session, so it holds across API restarts and replicas: none within 30 s of the last one, and at most `WARM_DISPATCHES_PER_HOUR` (default 6) started by warm-ups per session per rolling hour; past that the answer is `warming: false`. Going live is never held by that count.
          *
          */
         post: operations["warmLiveInterviewSession"];
@@ -1401,7 +1402,7 @@ export interface paths {
         };
         /**
          * Whether the live interviewer is up.
-         * @description Asks the AI service for its health (a short timeout, which also wakes a sleeping dev host). `ready` while the voice worker is beating (it registered with LiveKit and has not gone quiet); `waking` when the service is unreachable or slow, or its worker is down. With `sessionId` for a round that could go live, a down worker is also started: dispatching the interviewer makes LiveKit Cloud start a worker it scaled to zero. Never an error status: a failed check is `waking`. Any signed-in role.
+         * @description Asks the AI service for its health (a short timeout, which also wakes a sleeping dev host). `ready` while the voice worker is beating (it registered with LiveKit and has not gone quiet); `waking` when the service is unreachable or slow, or its worker is down. With `sessionId` for a round that could go live, a down worker is also started: dispatching the interviewer makes LiveKit Cloud start a worker it scaled to zero. Never an error status: a failed check is `waking`. Any signed-in role. That start counts as a warm-up (see the warm endpoint's bound), and a user who asks with `sessionId` more often than the per-user limit allows gets the plain health answer with nothing started.
          *
          */
         get: operations["getLiveInterviewerReadiness"];
@@ -2341,6 +2342,12 @@ export interface components {
             email: string;
             name: string;
             role: components["schemas"]["Role"];
+            /** @description The account may act on mock interviews (join, reschedule, retry prep): a CANDIDATE or ADMIN, or a USER on the self-serve trial. Decided by the server on every read; the UI only reflects it. Booking a new round can still be refused by a limit (`trial_rounds_used`, `open_bookings_limit`, `round_cooldown`).
+             *      */
+            canInterview: boolean;
+            /** @description Free rounds left on the self-serve trial (`SELF_SERVE_TRIAL_ROUNDS`). Null when the account is not on the trial: a CANDIDATE or ADMIN, or the trial is off (the default).
+             *      */
+            trialRoundsLeft: number | null;
             /** @description True once the onboarding wizard is finished. Gates app entry vs /onboarding. */
             onboardingComplete: boolean;
             /** @description The user proved control of `email` (verification link, reset link, or a Google sign-in where Google verified it).
@@ -3164,6 +3171,15 @@ export interface components {
                     summary: string | null;
                     internship: boolean;
                 }[];
+            };
+            /** @description How the candidate asked to be interviewed (Settings, Interview), resolved over the defaults, so all three are always present. */
+            preferences: {
+                /** @enum {string} */
+                language: "en" | "hinglish" | "hi";
+                /** @enum {string} */
+                voice: "warm" | "neutral" | "crisp";
+                /** @enum {string} */
+                pace: "slower" | "normal" | "faster";
             };
         };
         /** @description The only candidate-visible part of a blueprint. Never topics, problems or difficulty. */
@@ -5544,7 +5560,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
-            /** @description `interview_access_required` — the account has the USER role and cannot run interviews. */
+            /** @description `interview_access_required`: the account has the USER role and cannot run interviews. `trial_rounds_used`: a USER on the self-serve trial has no free round left. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -5553,6 +5569,16 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
+            /** @description `session_slot_taken`; `round_cooldown` (the message carries the retake date); `open_bookings_limit` (too many bookings that have not started); or a loop round's state (`round_locked`, `round_already_booked`, `round_evaluating`, `round_already_completed`, `loop_not_active`). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            429: components["responses"]["RateLimited"];
         };
     };
     getInterviewSession: {
@@ -5685,7 +5711,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description `prep_retry_limited`: too many retries this hour; the message says when to try again. */
+            /** @description `prep_retry_limited`: too many retries this hour for this session; the message says when to try again. `rate_limited`: the per-user limit on this endpoint, with `Retry-After`. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -5753,6 +5779,15 @@ export interface operations {
             404: components["responses"]["NotFound"];
             /** @description `live_unavailable` or `session_not_ready`. */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description `live_rounds_limit`: the cap on live rounds started in 24 hours. `rate_limited`: the per-user limit on this endpoint, with `Retry-After`. */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5915,6 +5950,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            429: components["responses"]["RateLimited"];
         };
     };
     cancelInterviewSession: {
@@ -7169,6 +7205,7 @@ export interface operations {
                 };
             };
             404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
         };
     };
     getLiveInterviewerReadiness: {

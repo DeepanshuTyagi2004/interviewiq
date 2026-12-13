@@ -18,7 +18,7 @@ describe('useAwayCountdown', () => {
     expect(result.current).toEqual({ phase: 'limit', seconds: 5 })
     expect(document.title).toBe('⚠ Return in 5 s')
     act(() => { vi.advanceTimersByTime(2000) })
-    expect(result.current).toEqual({ phase: 'limit', seconds: 2 })
+    expect(result.current).toEqual({ phase: 'limit', seconds: 3 })
     act(() => { vi.advanceTimersByTime(3000) })
     expect(result.current).toEqual({ phase: 'cap', seconds: 2 })
     expect(document.title).toBe('⚠ Interview ends in 2 s')

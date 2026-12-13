@@ -52,6 +52,18 @@ describe('BottomBar ask', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Ask interviewer' }))
     expect(onAsk).toHaveBeenCalledTimes(1)
   })
+
+  it('stands out from the mic toggle and shows that the press registered', async () => {
+    vi.stubEnv('NEXT_PUBLIC_ADDRESSED_CHECK', 'on')
+    render(<BottomBar micOn stream={null} onToggleMic={vi.fn()} onEnd={vi.fn()} onAsk={vi.fn()} />)
+    const ask = screen.getByRole('button', { name: 'Ask interviewer' })
+    expect(ask).toHaveAttribute('aria-pressed', 'false')
+    expect(ask.querySelector('svg')).not.toBeNull()
+    expect(ask.className).not.toBe(screen.getByRole('button', { name: /mute microphone/i }).className)
+    await userEvent.click(ask)
+    expect(ask).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('status')).toHaveTextContent('Your next words go to the interviewer.')
+  })
 })
 
 describe('ToolRail', () => {

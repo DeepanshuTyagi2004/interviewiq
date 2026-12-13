@@ -110,6 +110,18 @@ const envSchema = z.object({
   /** Off until the live interviewer is rebuilt on the blueprint: ready sessions can't be joined. */
   LIVE_INTERVIEWER_AVAILABLE: bool(false),
 
+  // --- Interview usage limits (server-enforced; admins are exempt from the two caps) ---
+  /** While a round of a JD and round type is in its retake cooldown, a plain (non-loop) booking of that JD and round type is refused too. */
+  PLAIN_BOOKING_COOLDOWN_ENFORCED: bool(true),
+  /** Live rounds one user may start in a rolling 24 hours (a resume never counts). 0 disables the cap. */
+  LIVE_ROUNDS_PER_DAY_CAP: int(5),
+  /** Bookings one user may hold that have not started yet (each one starts paid prep). 0 disables the cap. */
+  OPEN_BOOKINGS_CAP: int(5),
+  /** Rounds a plain USER may book and take without being promoted. 0 = only CANDIDATE and ADMIN may interview. */
+  SELF_SERVE_TRIAL_ROUNDS: int(0),
+  /** Interviewer dispatches a warm-up (the instructions page) may start for one session per rolling hour. Go-live is never limited. */
+  WARM_DISPATCHES_PER_HOUR: int(6),
+
   // --- LiveKit (live interview rooms) ---
   LIVEKIT_URL: withDefault("ws://localhost:7880"),
   LIVEKIT_API_KEY: required,
@@ -171,6 +183,13 @@ function toConfig(e: z.infer<typeof envSchema>) {
       runTimeoutMinutes: e.BLUEPRINT_RUN_TIMEOUT_MINUTES,
       retryLimitPerHour: e.BLUEPRINT_RETRY_LIMIT_PER_HOUR,
       liveInterviewerAvailable: e.LIVE_INTERVIEWER_AVAILABLE,
+    },
+    interviews: {
+      plainBookingCooldown: e.PLAIN_BOOKING_COOLDOWN_ENFORCED,
+      liveRoundsPerDay: Math.max(0, e.LIVE_ROUNDS_PER_DAY_CAP),
+      openBookings: Math.max(0, e.OPEN_BOOKINGS_CAP),
+      selfServeTrialRounds: Math.max(0, e.SELF_SERVE_TRIAL_ROUNDS),
+      warmDispatchesPerHour: Math.max(1, e.WARM_DISPATCHES_PER_HOUR),
     },
     evaluation: {
       reconcileIntervalMs: e.EVALUATION_RECONCILE_INTERVAL_MS,

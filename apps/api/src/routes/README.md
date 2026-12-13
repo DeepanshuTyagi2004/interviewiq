@@ -22,7 +22,9 @@ Express routers, one factory per area, each `export function <name>Router(c: Con
 ## Invariants
 
 - `/api/v1/intelligence/**` and `/api/v1/admin/**` are ADMIN only; `/api/v1/internal` needs `x-internal-api-key`; everything else needs a Bearer token except the public auth paths.
-- Role gating for interviews (CANDIDATE or ADMIN) is enforced in services (`assertCanInterview`), not here; cancel, list, get and report are Bearer only.
+- Role gating for interviews (CANDIDATE or ADMIN, or a USER on the self-serve trial) and the usage caps are enforced in services (`InterviewAccess`), not here; cancel, list, get and report are Bearer only.
+- `interviews.ts` applies the per-user rate limits (429 `rate_limited` + `Retry-After`) to booking, reschedule, prep retry, warm and go-live. Readiness never answers with an error: over its limit the `sessionId` is ignored, so nothing is dispatched.
+- `GET` and `PATCH /users/me` add `canInterview` and `trialRoundsLeft` from `InterviewAccess.view`.
 - Routing is case sensitive. The mount order in [../app.ts](../app.ts) matters: profile scoring and `/users/me` routers mount before `/users`.
 - Gating, cooldown and unlocks are server-enforced in services; routes never decide them.
 - Contract changes must be reflected in [../../../../packages/contracts/openapi.yaml](../../../../packages/contracts/openapi.yaml).

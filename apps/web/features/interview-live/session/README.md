@@ -14,7 +14,7 @@ The `LiveSession` seam between the room UI and the live connection. `LiveKitLive
 
 ## Invariants
 
-- `ended` is terminal; `ERROR` from any state goes to `error`. Flow: prejoin, checks, connecting, live, reconnecting, ending, ended.
+- `ended` is terminal; `ERROR` from any state goes to `error` and may carry a `message` (kept as `errorMessage`), the reason the room shows. Flow: prejoin, checks, connecting, live, reconnecting, ending, ended.
 - Candidate End sends `session.end_request` and starts a 12 s local fallback; entering `ended` disconnects, stops screen share and exits fullscreen. Mock mode never calls the API end.
 - `applySegment` updates by id and a final segment ignores later interim updates.
 - `connect` throws only when `goLive` returns no url/token or the room connect fails; mic and audio failures are swallowed.

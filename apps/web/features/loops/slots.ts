@@ -1,7 +1,15 @@
 import type { InterviewSession } from "@/features/interview";
 
-/** Bookable hourly slots (local time), same window as the ad-hoc booking form. */
-export const SLOT_HOURS = [9, 10, 11, 12, 13, 14, 15, 16, 17, 18];
+/** The first and last hourly start a candidate is offered, in their own timezone: 07:00 to 23:00. */
+export const FIRST_SLOT_HOUR = 7;
+export const LAST_SLOT_HOUR = 23;
+/**
+ * Bookable hourly slots (local time). The one list both pickers use: the track dialog and the ad-hoc
+ * booking form. Mornings before college or work and late evenings are when most candidates practise, so
+ * the window is wide. It is what the pickers offer, not a server rule: the API accepts any future slot
+ * ("Start now" works at any hour) and enforces only a past slot, a clash and the booking limits.
+ */
+export const SLOT_HOURS: readonly number[] = Array.from({ length: LAST_SLOT_HOUR - FIRST_SLOT_HOUR + 1 }, (_, i) => FIRST_SLOT_HOUR + i);
 /** Two interviews may not start within this many minutes of each other (mirrors the API). */
 export const SLOT_MINUTES = 60;
 

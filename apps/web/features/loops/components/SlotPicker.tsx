@@ -60,7 +60,7 @@ export function SlotPicker({ day, hour, onChange, sessions, ignoreSessionId }: S
           Time
           <span className="text-xs font-normal text-ink-3">Greyed out = past, or you already have an interview then</span>
         </span>
-        <div role="group" aria-label="Time" className="grid grid-cols-5 gap-1.5">
+        <div role="group" aria-label="Time" className="grid grid-cols-4 gap-1.5 sm:grid-cols-6">
           {SLOT_HOURS.map((h) => {
             const off = !day || unavailable(day, h);
             const selected = hour === h && !off;

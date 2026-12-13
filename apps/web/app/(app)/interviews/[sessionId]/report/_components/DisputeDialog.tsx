@@ -140,6 +140,8 @@ export function DisputeControl({
   const pending = report.recheckPending === true;
   const target = report.recheckTarget ?? null;
   useEffect(() => {
+    // Latches that the re-check was seen pending; it follows the report query, not a render input.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     if (submitted && pending) setSeenPending(true);
   }, [submitted, pending]);
   const awaitingServer = submitted && !seenPending && !pending;

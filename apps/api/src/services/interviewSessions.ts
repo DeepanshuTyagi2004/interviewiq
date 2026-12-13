@@ -1,5 +1,5 @@
 import { LiveAvailability } from "./liveAvailability.js";
-import type { InterviewAccess } from "./interviewAccess.js";
+import { openBookingsLimit, trialRoundsUsed, type InterviewAccess } from "./interviewAccess.js";
 import type { InterviewSessionRow, LoopRow } from "../db/pg/schema.js";
 import { DEFAULT_ROUND_TYPE, optionalRoundType, type RoundType, type SessionStatus } from "../domain/enums.js";
 import { ApiError } from "../lib/errors.js";
@@ -217,10 +217,11 @@ export class InterviewSessionService {
     private readonly enrichment?: CompanyEnrichmentService,
     private readonly loops?: LoopRepository,
     private readonly live: LiveAvailability = new LiveAvailability(false),
+    private readonly options: { plainBookingCooldown: boolean } = { plainBookingCooldown: true },
   ) {}
 
   async createSession(candidateId: string, req: CreateSessionRequest): Promise<InterviewSessionResponse> {
-    await this.access.assertCanInterview(candidateId);
+    const caps = await this.access.assertCanBook(candidateId);
     // A round of a confirmed loop: the loop fixes the JD, the node fixes the round, and the node
     // must be unlocked (every round feeding into it completed).
     let loopRound: { jdId: string | null; type: RoundType; loop: LoopRow; node: RoundNode } | null = null;
@@ -267,6 +268,13 @@ export class InterviewSessionService {
     const manual = jd ? await this.enrichment?.briefForJd(jd.id) : null;
     const roundType = loopRound?.type ?? req.roundType ?? manual?.final_experience.rounds.find((r) => r.kind !== "info")?.type ?? DEFAULT_ROUND_TYPE;
 
+    // A plain (non-loop) booking must not be a way round a retake cooldown: while a round of this JD and round type
+    // (loop or plain) is cooling down, the same error a loop booking gets is returned here (PLAIN_BOOKING_COOLDOWN_ENFORCED).
+    if (!loopRound && jd && this.options.plainBookingCooldown) {
+      const until = await this.sessions.findRetakeAfter(candidateId, jd.id, roundType);
+      if (until) throw InterviewSessionError.conflict("round_cooldown", `you can retake this round after ${until.toISOString().slice(0, 10)}`);
+    }
+
     // The JD must map to a configured, enabled company/role/level — the key the brief + question
     // bank are built on.
     const practice = loopRound?.loop.kind === "standalone" || jd?.source === "template" || !jd;
@@ -295,7 +303,7 @@ export class InterviewSessionService {
     const roundDifficulty = resolveRoundDifficulty(
       { roundType, nodeId: req.nodeId ?? null, practicePrep: practicePrep ?? null, roundMinutes }, manual ?? null, loopRound?.loop ?? null,
     );
-    const session = await this.sessions.insertIfSlotFree({
+    const booked = await this.sessions.insertGuarded({
       candidateId,
       jobDescriptionId: jd?.id ?? null,
       ...identity,
@@ -311,9 +319,13 @@ export class InterviewSessionService {
       companyTier,
       roundDifficulty,
       ...(practicePrep ? { practicePrep } : {}),
-    }, SLOT_MINUTES);
-    if (!session) throw slotTaken();
-    return this.toResponse(await this.prep.onBooked(session));
+    }, SLOT_MINUTES, caps);
+    if ("refused" in booked) {
+      if (booked.refused === "open_bookings_limit") throw openBookingsLimit(caps.openBookings);
+      if (booked.refused === "trial_rounds_used") throw trialRoundsUsed(caps.trialRounds);
+      throw slotTaken();
+    }
+    return this.toResponse(await this.prep.onBooked(booked.session));
   }
 
   /** Move a not-yet-started interview to another slot. */

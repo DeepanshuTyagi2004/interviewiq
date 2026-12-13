@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { afterEach, describe, it, expect, vi, beforeEach } from "vitest";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { selectOption } from "@/tests/helpers/select-option";
 import type { JdSummary } from "@/features/jobs";
@@ -49,7 +49,8 @@ vi.mock("sonner", () => ({
 import { BookingForm } from "./BookingForm";
 
 // The viewer may book and join in these tests.
-vi.mock("@/lib/hooks/useCurrentUser", () => ({ useCurrentUser: () => ({ canInterview: true, interviewBlocked: false }) }));
+const access = vi.hoisted(() => ({ trialRoundsLeft: null as number | null }));
+vi.mock("@/lib/hooks/useCurrentUser", () => ({ useCurrentUser: () => ({ canInterview: true, interviewBlocked: false, trialRoundsLeft: access.trialRoundsLeft }) }));
 
 describe("BookingForm", () => {
   beforeEach(() => {
@@ -90,6 +91,39 @@ describe("BookingForm", () => {
     const deltaMs = scheduledAtMs - Date.now();
     expect(deltaMs).toBeGreaterThan(0);
     expect(deltaMs).toBeLessThan(2 * 60_000);
+  });
+
+  it("offers hourly slots from 07:00 to 23:00 when scheduling", async () => {
+    const user = userEvent.setup();
+    render(<BookingForm />);
+    await user.click(screen.getByRole("radio", { name: /schedule for later/i }));
+    const times = within(screen.getByRole("group", { name: /^Time/ })).getAllByRole("button");
+    expect(times).toHaveLength(17);
+    expect(times[0]).toHaveTextContent("07:00");
+    expect(times[times.length - 1]).toHaveTextContent("23:00");
+  });
+
+  describe("self-serve trial", () => {
+    afterEach(() => { access.trialRoundsLeft = null; });
+
+    it("says nothing about free rounds to an account that is not on a trial", () => {
+      render(<BookingForm initialJobDescriptionId="jd-1" />);
+      expect(screen.queryByText(/free practice round/)).toBeNull();
+    });
+
+    it("shows the rounds left", () => {
+      access.trialRoundsLeft = 1;
+      render(<BookingForm initialJobDescriptionId="jd-1" />);
+      expect(screen.getByText("You have 1 free practice round left.")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /^start now$/i })).toBeEnabled();
+    });
+
+    it("stops a booking once the trial is used", () => {
+      access.trialRoundsLeft = 0;
+      render(<BookingForm initialJobDescriptionId="jd-1" />);
+      expect(screen.getByText("You have used your free practice rounds. Ask an admin for interview access to book more.")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /^start now$/i })).toBeDisabled();
+    });
   });
 
   describe("roadmap prefill (?jd=&round=)", () => {

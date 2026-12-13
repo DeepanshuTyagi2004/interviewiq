@@ -134,14 +134,15 @@ describe('useProctor return clock', () => {
     act(() => setFullscreen(false))
     act(() => { vi.advanceTimersByTime(31_000) })
     act(() => setFullscreen(true))
-    expect(slow.result.current.toast).toMatch(/away 31 s, past the 30 s limit.*extra violation/)
+    expect(slow.result.current.toast).toMatch(/away 31 s, past the 5 s limit.*extra violation/)
     slow.unmount()
 
     const quick = renderHook(() => useProctor({ session: new MockLiveSession(), enabled: true }))
     act(() => setFullscreen(false))
-    act(() => { vi.advanceTimersByTime(5000) })
+    act(() => { vi.advanceTimersByTime(3000) })
     act(() => setFullscreen(true))
-    expect(quick.result.current.toast).toBeNull()
+    // The first warning may still be showing; a return inside the limit adds nothing about it.
+    expect(quick.result.current.toast ?? '').not.toMatch(/limit|extra violation/)
   })
 
   it('does not treat a room that never had a screen share as having lost it', () => {

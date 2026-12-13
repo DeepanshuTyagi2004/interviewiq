@@ -11,6 +11,8 @@ export function SidebarInvite() {
   const [dismissed, setDismissed] = useState<boolean | null>(null);
 
   useEffect(() => {
+    // Storage is read after mount so the server and first client render match.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setDismissed(isDismissed(INVITE_KEY, "1"));
   }, []);
 

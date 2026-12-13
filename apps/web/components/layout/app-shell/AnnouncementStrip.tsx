@@ -15,6 +15,8 @@ export function AnnouncementStrip({ announcement = ANNOUNCEMENT }: { announcemen
   const id = announcement?.id;
 
   useEffect(() => {
+    // Storage is read after mount so the server and first client render match.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setDismissed(id ? isAnnouncementDismissed(id) : true);
   }, [id]);
 

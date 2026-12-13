@@ -69,7 +69,17 @@ const Ctx = createContext<WorkspaceCtx | null>(null)
 const RoomCtx = createContext<RoomView>(DEFAULT_ROOM_VIEW)
 const DirectOnlyCtx = createContext<boolean>(false)
 
-export function WorkspaceProvider({ session, children }: { session: LiveSession; children: React.ReactNode }) {
+/**
+ * The work surface a round opens on, by its type: the whiteboard for system design, the code editor for
+ * every round that is written (DSA, LLD, an online assessment). A behavioural or hiring-manager round has
+ * no work to open: the room stays a conversation unless the interviewer shows the work area, so nothing is
+ * forced there and the editor is only what the area would show if it ever opened.
+ */
+export function initialSurfaceFor(roundType: string | null | undefined): Surface {
+  return roundType === 'system-design' ? 'board' : 'code'
+}
+
+export function WorkspaceProvider({ session, roundType, children }: { session: LiveSession; roundType?: string | null; children: React.ReactNode }) {
   const [panel, setPanel] = useState<PanelState>(EMPTY_PANEL)
   const panelRef = useRef(panel)
   const code = useRef<CodeApi | null>(null)
@@ -78,7 +88,7 @@ export function WorkspaceProvider({ session, children }: { session: LiveSession;
   const pendingCode = useRef<{ language: CodeLanguage; text: string } | null>(null)
   const [ask, setAskState] = useState<AskSelection | null>(null)
   const askRef = useRef(ask)
-  const [surface, setSurfaceState] = useState<Surface>('code')
+  const [surface, setSurfaceState] = useState<Surface>(() => initialSurfaceFor(roundType))
   const surfaceRef = useRef(surface)
   const [boardAttention, setBoardAttention] = useState(false)
   const [expanded, setExpanded] = useState<Expanded>('none')

@@ -33,6 +33,8 @@ function usePrefersReducedMotion(): boolean {
   useEffect(() => {
     if (typeof window.matchMedia !== "function") return;
     const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    // The media query is read after mount so the server and first client render match.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setReduced(mq.matches);
     const on = () => setReduced(mq.matches);
     mq.addEventListener("change", on);
@@ -58,6 +60,8 @@ function useForm(fixed: MascotForm | undefined, reduced: boolean): MascotForm {
 function useMood(mood: MascotMood, once: boolean): MascotMood {
   const [settled, setSettled] = useState(false);
   useEffect(() => {
+    // A new mood starts unsettled; the timer below settles it.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setSettled(false);
     if (!once) return;
     const t = window.setTimeout(() => setSettled(true), ONCE_MS);

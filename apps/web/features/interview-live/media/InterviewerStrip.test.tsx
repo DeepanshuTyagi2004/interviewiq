@@ -28,7 +28,7 @@ describe('InterviewerStrip', () => {
 
   it('puts the 160 px orb on the stage in talk, with a small labelled self-view', () => {
     render(strip('talk'))
-    expect(screen.getByTestId('camera-tile').parentElement).toHaveClass('h-[108px]', 'w-[144px]')
+    expect(screen.getByTestId('camera-tile').parentElement).toHaveClass('h-[72px]', 'w-24', 'sm:h-[108px]', 'sm:w-[144px]')
     expect(screen.getByTestId('interviewer-orb')).toHaveClass('h-[160px]', 'w-[160px]')
     expect(screen.getByText('Asha')).toBeInTheDocument()
     expect(screen.getByText('You')).toBeInTheDocument()

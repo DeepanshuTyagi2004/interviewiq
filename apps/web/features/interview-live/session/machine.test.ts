@@ -10,12 +10,12 @@ describe('live machine', () => {
   it('walks prejoin → checks → connecting → live → ending → ended', () => {
     const s = run([{ type: 'START_CHECKS' }, { type: 'CHECKS_PASSED' }, { type: 'CONNECTED' }, { type: 'END' }, { type: 'ENDED', reason: 'candidate_ended' }])
     expect(s.state).toBe('ended')
-    expect(s.ctx).toEqual({ endedReason: 'candidate_ended', endedMessage: null })
+    expect(s.ctx).toEqual({ endedReason: 'candidate_ended', endedMessage: null, errorMessage: null })
   })
 
   it('ends straight from live with the interviewer reason and message', () => {
     const s = run([{ type: 'ENDED', reason: 'ended_by_interviewer', message: 'Repeated tab switching.' }], at('live'))
-    expect(s.ctx).toEqual({ endedReason: 'ended_by_interviewer', endedMessage: 'Repeated tab switching.' })
+    expect(s.ctx).toEqual({ endedReason: 'ended_by_interviewer', endedMessage: 'Repeated tab switching.', errorMessage: null })
   })
 
   it('returns to live after reconnecting and can end from there', () => {
@@ -26,6 +26,11 @@ describe('live machine', () => {
   it('ignores ENDED while connecting: a failed connect surfaces as ERROR', () => {
     expect(run([{ type: 'ENDED', reason: 'technical' }], at('connecting')).state).toBe('connecting')
     expect(run([{ type: 'ERROR' }], at('connecting')).state).toBe('error')
+  })
+
+  it('keeps the reason a refused entry gave, and none when the failure had no reason', () => {
+    expect(run([{ type: 'ERROR', message: 'You have reached the limit.' }], at('connecting')).ctx.errorMessage).toBe('You have reached the limit.')
+    expect(run([{ type: 'ERROR' }], at('connecting')).ctx.errorMessage).toBeNull()
   })
 
   it('keeps the first ending: later ENDED and ERROR do not change an ended round', () => {

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { Info, Plus, Search, X } from "lucide-react";
 import { CustomSelect } from "@/components/ui/custom-select";
 import { MAX_INFO_NODES, MAX_ROUND_NODES } from "@/features/loops/graph";
-import { NODE_CATEGORIES, NODE_PRESETS, filterNodePresets } from "@/features/loops/presets";
+import { NODE_CATEGORIES, NODE_PRESETS, filterNodePresets, presetFormatLine } from "@/features/loops/presets";
 import { PALETTE_MIME } from "@/features/loops/components/FlowCanvas";
 import { ROUND_MINUTES_LABEL } from "@/lib/constants/interview";
 import { cn } from "@/lib/utils/cn";
@@ -65,7 +65,8 @@ export function NodePalette({ onAdd, disabled, roundCount, infoCount }: {
         <div className="space-y-2">
           {group.nodes.map((node) => {
             const capped = node.kind === "round" ? roundCount >= MAX_ROUND_NODES : infoCount >= MAX_INFO_NODES;
-            const hint = [node.description, `Topics: ${node.topics.join(", ")}`, node.keywords.length ? `Keywords: ${node.keywords.join(", ")}` : "", capped ? `Limit reached: ${node.kind === "round" ? MAX_ROUND_NODES + " rounds" : MAX_INFO_NODES + " reference steps"}.` : ""].filter(Boolean).join("\n");
+            const format = presetFormatLine(node);
+            const hint = [node.description, format ?? "", `Topics: ${node.topics.join(", ")}`, node.keywords.length ? `Keywords: ${node.keywords.join(", ")}` : "", capped ? `Limit reached: ${node.kind === "round" ? MAX_ROUND_NODES + " rounds" : MAX_INFO_NODES + " reference steps"}.` : ""].filter(Boolean).join("\n");
             return <button key={node.id} type="button" aria-label={`Add ${node.label}`} aria-describedby={`${uid}-${node.id}-hint`} disabled={disabled} draggable={!disabled && !capped} title={hint}
               onPointerDown={() => { suppressDragClick.current = false; }}
               onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") suppressDragClick.current = false; }}
@@ -89,6 +90,7 @@ export function NodePalette({ onAdd, disabled, roundCount, infoCount }: {
               <span draggable={false} className="min-w-0 flex-1">
                 <span className="block text-[12.5px] font-medium leading-snug">{node.label}</span>
                 <span className="mt-1 block text-xs leading-relaxed text-ink-2">{node.description}</span>
+                {format ? <span className="mt-1.5 block text-xs leading-relaxed text-ink-3">{format}</span> : null}
                 <span className="mt-2 flex items-center gap-1 font-mono text-xs text-ink-3">{node.kind === "round" ? `${ROUND_MINUTES_LABEL} · ${node.difficulty}` : <><Info aria-hidden className="h-3 w-3" />Reference only</>}</span>
                 <span id={`${uid}-${node.id}-hint`} className="sr-only">Topics: {node.topics.join(", ")}.{node.keywords.length ? ` Keywords: ${node.keywords.join(", ")}.` : ""}{capped ? " Limit reached; remove a node first." : ""}</span>
               </span>

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { act, render, renderHook, waitFor } from '@testing-library/react'
 import { stampAgent, type AgentMessageBody } from '../protocol/messages'
 import { MockLiveSession } from '../session/MockLiveSession'
-import { WorkspaceProvider, useRoomState, useWorkspace, type BoardApi, type CodeApi, type RoomView } from './WorkspaceProvider'
+import { WorkspaceProvider, initialSurfaceFor, useRoomState, useWorkspace, type BoardApi, type CodeApi, type RoomView } from './WorkspaceProvider'
 
 type Ws = ReturnType<typeof useWorkspace>
 const STATEMENT = 'Return the longest substring with at most two distinct characters.'
@@ -199,5 +199,52 @@ describe('WorkspaceProvider room state', () => {
     expect(ws.current!.panel.cards.map((c) => c.label)).toEqual(['Problem 1'])
     expect(code.apply).not.toHaveBeenCalled()
     expect(code.restore).not.toHaveBeenCalled()
+  })
+})
+
+describe('the surface a round opens on', () => {
+  function surfaceOf(roundType?: string) {
+    const ref: { current: Ws | null } = { current: null }
+    function Probe() {
+      ref.current = useWorkspace()
+      return null
+    }
+    render(<WorkspaceProvider session={new MockLiveSession()} roundType={roundType}><Probe /></WorkspaceProvider>)
+    return ref.current!.surface
+  }
+
+  it('is the whiteboard for system design', () => {
+    expect(initialSurfaceFor('system-design')).toBe('board')
+    expect(surfaceOf('system-design')).toBe('board')
+  })
+
+  it('is the code editor for a written round, and when the type is not known', () => {
+    for (const t of ['dsa', 'lld', 'online-assessment']) expect(initialSurfaceFor(t)).toBe('code')
+    expect(initialSurfaceFor(undefined)).toBe('code')
+    expect(surfaceOf('dsa')).toBe('code')
+    expect(surfaceOf()).toBe('code')
+  })
+
+  it('forces no work area on a conversation round: the room stays a conversation until the interviewer opens it', () => {
+    const ref: { current: RoomView | null } = { current: null }
+    function Probe() {
+      ref.current = useRoomState()
+      return null
+    }
+    for (const t of ['behavioural', 'hiring-manager']) {
+      render(<WorkspaceProvider session={new MockLiveSession()} roundType={t}><Probe /></WorkspaceProvider>)
+      expect(ref.current).toEqual({ layout: 'talk', slow: false })
+    }
+  })
+
+  it('still lets the candidate switch surface', () => {
+    const ref: { current: Ws | null } = { current: null }
+    function Probe() {
+      ref.current = useWorkspace()
+      return null
+    }
+    render(<WorkspaceProvider session={new MockLiveSession()} roundType="system-design"><Probe /></WorkspaceProvider>)
+    act(() => ref.current!.setSurface('code'))
+    expect(ref.current!.surface).toBe('code')
   })
 })

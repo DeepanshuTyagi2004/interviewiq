@@ -8,7 +8,8 @@ import {
 import { MockLiveSession } from "@/features/interview-live/session/MockLiveSession";
 import { stopScreenShare } from "@/features/interview-live/proctor/screenShare";
 import { resetClipboard, wasCleared } from "@/features/interview-live/proctor/localClipboard";
-import { ChecksView } from "./ChecksView";
+import { ApiFetchError } from "@/lib/api-client/errors";
+import { ChecksView, entryRefusal } from "./ChecksView";
 
 async function flushTimers(ms = 0) {
   await act(async () => {
@@ -28,7 +29,7 @@ function Harness({ sessionId }: { sessionId: string }) {
           drive-to-checks
         </button>
       )}
-      {state === "checks" && <ChecksView sessionId={sessionId} />}
+      {state === "checks" && <ChecksView sessionId={sessionId} interviewerReady />}
     </div>
   );
 }
@@ -180,5 +181,18 @@ describe("ChecksView", () => {
   it("tells the candidate the clipboard is cleared on entering", async () => {
     await renderAtChecks(new MockLiveSession());
     expect(screen.getByText(/clears your clipboard/i)).toBeInTheDocument();
+  });
+});
+
+describe("entryRefusal", () => {
+  it("puts the server's limits and a missing access into words", () => {
+    expect(entryRefusal(new ApiFetchError(429, "live_rounds_limit", "limit"))).toBe("You have reached the limit of live rounds in 24 hours. Try again later.");
+    expect(entryRefusal(new ApiFetchError(429, "rate_limited", "x"))).toBe("Too many attempts. Wait a few minutes and try again.");
+    expect(entryRefusal(new ApiFetchError(403, "interview_access_required", "x"))).toBe("Ask an admin for interview access");
+  });
+
+  it("has nothing to add for any other failure", () => {
+    expect(entryRefusal(new Error("Connection failed"))).toBeUndefined();
+    expect(entryRefusal(new ApiFetchError(500, "boom", "x"))).toBeUndefined();
   });
 });

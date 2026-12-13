@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { newRoundNode } from "../graph";
@@ -6,9 +6,9 @@ import type { Loop } from "../types";
 import { BookRoundDialog } from "./SlotDialog";
 
 // The viewer may book and join in these tests.
-vi.mock("@/lib/hooks/useCurrentUser", () => ({ useCurrentUser: () => ({ canInterview: true, interviewBlocked: false }) }));
+const mocks = vi.hoisted(() => ({ book: vi.fn(), trialRoundsLeft: null as number | null }));
+vi.mock("@/lib/hooks/useCurrentUser", () => ({ useCurrentUser: () => ({ canInterview: true, interviewBlocked: false, trialRoundsLeft: mocks.trialRoundsLeft }) }));
 
-const mocks = vi.hoisted(() => ({ book: vi.fn() }));
 vi.mock("@/features/interview", () => ({ useCreateSession: () => ({ mutate: mocks.book }), useMySessions: () => ({ data: { sessions: [] } }) }));
 vi.mock("./SlotPicker", () => ({ SlotPicker: () => null }));
 
@@ -29,5 +29,32 @@ describe("standalone round booking", () => {
     const loop: Loop = { id: "l-2", name: "Old loop", level: "sde2", jdId: null, jd: null, processId: null, kind: "standalone", status: "active", countsTowardReadiness: false, readiness: null, confirmedAt: "2030-01-01", graph: { nodes: [node], edges: [] }, progress: { total: 1, completed: 0, nextNodeIds: [node.id] }, nodeStates: { [node.id]: "available" }, nodeResults: {}, sessions: [] };
     render(<BookRoundDialog loop={loop} nodeId={node.id} onOpenChange={vi.fn()} />);
     expect(screen.getByRole("dialog")).toHaveAccessibleDescription(/ · 30-45 min$/);
+  });
+});
+
+describe("self-serve trial in the booking dialog", () => {
+  afterEach(() => { mocks.trialRoundsLeft = null; mocks.book.mockClear(); });
+  const node = newRoundNode("dsa", { x: 0, y: 0 });
+  const loop: Loop = { id: "l-3", name: "Trial loop", level: "sde1", jdId: null, jd: null, processId: null, kind: "standalone", status: "active", countsTowardReadiness: false, readiness: null, confirmedAt: "2030-01-01", graph: { nodes: [node], edges: [] }, progress: { total: 1, completed: 0, nextNodeIds: [node.id] }, nodeStates: { [node.id]: "available" }, nodeResults: {}, sessions: [] };
+
+  it("says nothing about free rounds to an account that is not on a trial", () => {
+    render(<BookRoundDialog loop={loop} nodeId={node.id} onOpenChange={vi.fn()} />);
+    expect(screen.queryByText(/free practice round/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Start now" })).toBeEnabled();
+  });
+
+  it("shows the rounds left on the trial", () => {
+    mocks.trialRoundsLeft = 2;
+    render(<BookRoundDialog loop={loop} nodeId={node.id} onOpenChange={vi.fn()} />);
+    expect(screen.getByText("You have 2 free practice rounds left.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Start now" })).toBeEnabled();
+  });
+
+  it("stops a booking once the trial is used, and says what to do", async () => {
+    mocks.trialRoundsLeft = 0;
+    render(<BookRoundDialog loop={loop} nodeId={node.id} onOpenChange={vi.fn()} />);
+    expect(screen.getByText("You have used your free practice rounds. Ask an admin for interview access to book more.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Start now" })).toBeDisabled();
+    expect(mocks.book).not.toHaveBeenCalled();
   });
 });

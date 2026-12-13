@@ -13,7 +13,8 @@ Report UI for every state: evaluating, failed, legacy, unscorable, ready.
 
 - Report points in questions, work-on, delivery and conduct link to a transcript turn (`#turn-<id>`) through `MomentLink`.
 - `ReportView` picks the body from `report.status` (`evaluating`, `failed`, `legacy`) and `report.outcome` (`unscorable`), else the ready layout. A failed report offers a retake with no cooldown.
-- The next-round and retake call to action on `ScoreRail` is replaced by `InterviewAccessNote` when the user has no interview access (`interviewBlocked`); a retake link stays off until `retakeAfter` has passed.
+- The next-round and retake call to action on `ScoreRail` is replaced by `InterviewAccessNote` when the user has no interview access (`interviewBlocked`); a retake link stays off until `retakeAfter` has passed (the button shows the date instead).
+- On a track session the retake and next-round links go to that track with `?book=<nodeId>` (`loopBookHref`), so the booking is for that track's round and counts where it should. Only a session outside a track links to the plain booking form.
 - Delivery notes come from words and timing only, never audio, and are observations, not labels.
 - Dispute limits come from the API and are mirrored by `MAX_DISPUTES` and `DISPUTE_MAX_CHARS`; a re-check never lowers a score.
 - Practice suggestions have no links because `/practice` has no problem route.

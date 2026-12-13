@@ -6,6 +6,8 @@ import { MockLiveSession } from "@/features/interview-live/session/MockLiveSessi
 import { LiveInterviewInner } from "./LiveInterview";
 import { FullscreenGate } from "./FullscreenGate";
 
+// The readiness poll needs a QueryClient; these tests never read its answer.
+vi.mock("@/features/interview-live/session/useInterviewerReadiness", () => ({ useInterviewerReadiness: () => true }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock("@/features/interview/api", () => ({ endLive: vi.fn(), getLive: vi.fn() }));
 vi.mock("@/features/interview-live/work/CodeEditor", () => ({ CodeEditor: () => <div /> }));
