@@ -188,10 +188,21 @@ class Settings(BaseSettings):
     # the interviewer keeps trying (saying short fillers meanwhile) before giving up on a reply.
     interviewer_talker_timeout_seconds: float = Field(3.0, alias="INTERVIEWER_TALKER_TIMEOUT_SECONDS", gt=0)
     interviewer_talker_deadline_seconds: float = Field(32.0, alias="INTERVIEWER_TALKER_DEADLINE_SECONDS", gt=0)
+    # When the fallback model is raced against a slow talker model (audit 2026-12-12, C9). Unset = INTERVIEWER_TALKER_TIMEOUT_SECONDS, as before.
+    # Set it to move only the race: the filler lines and the deadline keep following the talker timeout. A later race costs fewer second requests
+    # (each race sends the whole prompt to a second model) and makes a slow reply that much slower.
+    interviewer_fallback_race_after_seconds: float | None = Field(None, alias="INTERVIEWER_FALLBACK_RACE_AFTER_SECONDS", gt=0)
     # One director call (was 45 s, then the fallback another 45 s: a brief could be 90 s late and was billed twice; 03bc5a6f used a 27.9 s brief).
     # The fallback model only runs while INTERVIEWER_DIRECTOR_TOTAL_BUDGET_SECONDS (both calls together) has time left.
     interviewer_director_timeout_seconds: float = Field(15.0, alias="INTERVIEWER_DIRECTOR_TIMEOUT_SECONDS", gt=0)
     interviewer_director_total_budget_seconds: float = Field(25.0, alias="INTERVIEWER_DIRECTOR_TOTAL_BUDGET_SECONDS", gt=0)
+    # The director's output cap, reasoning included (audit 2026-12-12, C2; it was the client's default 3000). Measured on the stored rounds: a brief
+    # is 60-330 tokens of JSON in 03bc5a6f (55 briefs) and 154-550 in the rehearsal fixtures, whose replies were 424-1210 tokens with reasoning
+    # (11 briefs, reasoning "low"). A reply cut by the cap is not JSON and is lost, so raise this if INTERVIEWER_DIRECTOR_REASONING goes up.
+    interviewer_director_max_tokens: int = Field(2000, alias="INTERVIEWER_DIRECTOR_MAX_TOKENS", ge=600)
+    # The brief's schema travels in the request's response_format. The system prompt used to repeat the whole JSON schema (2,946 characters on every
+    # request); "compact" names every field, type and allowed value in about a third of that, "full" restores the old text.
+    interviewer_director_schema_in_prompt: Literal["compact", "full"] = Field("compact", alias="INTERVIEWER_DIRECTOR_SCHEMA_IN_PROMPT")
     # Reply latency. OpenRouter's `session_id` is its sticky-routing key: every turn of a round then goes to the same upstream provider, so
     # its prompt cache (the 5-9k token prefix) is hit instead of rebuilt (docs: "Sticky sessions expire after 10 minutes of inactivity").
     interviewer_sticky_routing: bool = Field(True, alias="INTERVIEWER_STICKY_ROUTING")
@@ -204,6 +215,10 @@ class Settings(BaseSettings):
     # A max_tokens=1 request sent when the interviewer joins and when the candidate enters the room, so the greeting does not pay
     # the cold first call (a round measured 4.4 s with no cached tokens).
     interviewer_warm_up: bool = Field(True, alias="INTERVIEWER_WARM_UP")
+    # How long a dispatched interviewer waits in an empty room for the candidate (audit 2026-12-12, C3; it was a fixed 15 minutes of agent room time
+    # and an open voice session per abandoned lobby). The API dispatches again at go-live when no interviewer is in the room, so a candidate who
+    # reads the instructions for longer still gets one; a candidate who is in the room, or whose session is already live, always gets a grace period.
+    interviewer_wait_for_candidate_seconds: float = Field(180.0, alias="INTERVIEWER_WAIT_FOR_CANDIDATE_SECONDS", ge=30)
     # Is the candidate talking to the interviewer? off = today's behaviour; shadow = classify and record only; on = act on it (decided 2026-10-19).
     addressed_check: Literal["off", "shadow", "on"] = Field("on", alias="ADDRESSED_CHECK")
     # The addressed check's judgement calls (audit 2026-12-12, section 2; app/interviewer/addressed.py). Words count as the answer to the interviewer's
@@ -263,6 +278,32 @@ class Settings(BaseSettings):
     interviewer_eot_unlikely_threshold: float = Field(0.3, alias="INTERVIEWER_EOT_UNLIKELY_THRESHOLD", ge=0, lt=1)
     # Sarvam holds text until this many characters have arrived (or the reply ends) before it starts speaking; its lowest is 30 (default 50).
     sarvam_tts_min_buffer_size: int = Field(30, alias="SARVAM_TTS_MIN_BUFFER_SIZE", ge=30, le=200)
+    # Candidate preferences (the live context's `preferences`: language, voice, pace; audit 2026-12-12). A missing or unknown value keeps the
+    # settings above. The voice names are a first choice from each provider's catalogue, picked by name and not by ear: listen before relying on them.
+    # "" for a voice means "use the configured voice". The pace is the voice's speed multiplier (Sarvam `pace`, Deepgram `speed`).
+    sarvam_tts_voice_warm: str = Field("shubh_enhi_companion", alias="SARVAM_TTS_VOICE_WARM")
+    sarvam_tts_voice_crisp: str = Field("shubh_enhi_banking", alias="SARVAM_TTS_VOICE_CRISP")
+    interviewer_tts_voice_warm: str = Field("aura-2-arcas-en", alias="INTERVIEWER_TTS_VOICE_WARM")
+    interviewer_tts_voice_crisp: str = Field("aura-2-apollo-en", alias="INTERVIEWER_TTS_VOICE_CRISP")
+    interviewer_tts_pace_slower: float = Field(0.9, alias="INTERVIEWER_TTS_PACE_SLOWER", ge=0.7, le=1.0)
+    interviewer_tts_pace_faster: float = Field(1.1, alias="INTERVIEWER_TTS_PACE_FASTER", ge=1.0, le=1.5)
+    # The speech-to-text language for a candidate who chose Hinglish or Hindi (Sarvam's code; the mode stays SARVAM_STT_MODE). English keeps SARVAM_STT_LANGUAGE.
+    sarvam_stt_language_hindi: str = Field("hi-IN", alias="SARVAM_STT_LANGUAGE_HINDI")
+    # Fixed wordings (filler lines, "mm-hm", the ending lines) synthesised once per voice and replayed from a cache on disk (audit 2026-12-12, C4).
+    # Off by default: playback from a cache has not been heard in a live round. A miss or any error falls back to normal synthesis.
+    interviewer_voice_cache: bool = Field(False, alias="INTERVIEWER_VOICE_CACHE")
+    interviewer_voice_cache_dir: str = Field("", alias="INTERVIEWER_VOICE_CACHE_DIR")      # "" = a folder under the system temp directory
+    # Cost per round (app/interviewer/cost.py): the price table behind the estimate stored on each run. LIST prices read on 2026-12-12; set your
+    # own contract prices here. Sarvam is priced in rupees, the rest in dollars. A cost record, never a score.
+    cost_sarvam_stt_inr_per_minute: float = Field(0.49, alias="COST_SARVAM_STT_INR_PER_MINUTE", ge=0)
+    cost_sarvam_tts_inr_per_10k_chars: float = Field(20.0, alias="COST_SARVAM_TTS_INR_PER_10K_CHARS", ge=0)
+    cost_deepgram_stt_usd_per_minute: float = Field(0.0048, alias="COST_DEEPGRAM_STT_USD_PER_MINUTE", ge=0)
+    cost_deepgram_tts_usd_per_1k_chars: float = Field(0.030, alias="COST_DEEPGRAM_TTS_USD_PER_1K_CHARS", ge=0)
+    cost_livekit_agent_usd_per_minute: float = Field(0.01, alias="COST_LIVEKIT_AGENT_USD_PER_MINUTE", ge=0)      # 0 when the worker runs on your own server
+    cost_inr_per_usd: float = Field(92.0, alias="COST_INR_PER_USD", gt=0)
+    # Used only for a model call whose answer carried no cost and for streams closed before their end: the routing price cap, so an upper bound.
+    cost_llm_usd_per_m_prompt: float = Field(0.3, alias="COST_LLM_USD_PER_M_PROMPT", ge=0)
+    cost_llm_usd_per_m_completion: float = Field(1.2, alias="COST_LLM_USD_PER_M_COMPLETION", ge=0)
 
     # --- Brief generation schedule ---
     scheduler_enabled: bool = Field(True, alias="SCHEDULER_ENABLED")

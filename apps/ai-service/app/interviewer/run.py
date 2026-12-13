@@ -25,6 +25,7 @@ from app.interviewer.closing import (is_acknowledgement, says_dont_know, asked_f
                                      asks_for_a_moment, asks_format_check, asks_interviewer_to_edit, asks_to_change_problem, gives_outline, grants_a_pause, makes_a_request,
                                      closes_coding_part, asks_about_a_property, is_farewell, is_line_check, leaves_the_part, matches_probe, moves_to_another_problem,
                                      needs_no_reply, promised_topic, promises_to_return, refusal_points, says_done_coding, says_starting_to_code, says_the_problem_line, starts_coding)
+from app.interviewer.cost import CostMeter, voice_usage_of
 from app.interviewer.change_decision import DECISION_TEMPERATURE, DECISION_TIMEOUT_S, decide_change, fallback_action
 from app.interviewer.conductor import (AWAY_LINE_WORDS_PER_S, answers, gives_evidence, HOLD_BREAKERS, ORDER_SPACING_S, SET_ASIDE_ORDERS, TIMER_ORDERS, URGENT_ORDERS,
                                        WARNING_KINDS, Conductor, Order, Rules, is_violation_line)
@@ -321,6 +322,12 @@ class RunDeps:
     voice_debounce_s: float = VOICE_TROUBLE_DEBOUNCE_S
     # Pause before the one retry of a turn record that failed to store (APPEND_RETRY_S); tests pass 0.
     append_retry_s: float = APPEND_RETRY_S
+    # The director's output cap (INTERVIEWER_DIRECTOR_MAX_TOKENS); None = director.DEFAULT_MAX_TOKENS.
+    director_max_tokens: int | None = None
+    # Cost per round (cost.CostMeter): the worker passes the meter its chats report to; None = a meter of the run's own (tests, simulations), which
+    # then holds only what the run itself adds. `prices` is the table the stored estimate is made with (cost.Prices; None = list prices).
+    cost: Any = None
+    prices: Any = None
 
 
 class InterviewRun:
@@ -348,7 +355,7 @@ class InterviewRun:
         self._stale_rerun_for: int | None = None        # the position whose stale brief was already re-asked for (live round 781a1f0a)
         self.director = Director(deps.director_chat, self._director_messages, self._on_brief, self._on_director_failure,
                                  gap_for=deps.director_gap, stamp=lambda: self.conductor.candidate_turns,    # at most one run per gap, triggers coalesced
-                                 worth_running=self._director_worth_running)
+                                 worth_running=self._director_worth_running, max_tokens=deps.director_max_tokens)
         self.prefix = talker_prefix(deps.blueprint, deps.context)
         self.tracker = ActivityTracker(deps.clock)
         self.digests: list[dict[str, Any]] = []     # the stored digest of each turn, for the director (never raw events)
@@ -454,6 +461,8 @@ class InterviewRun:
         self._voice_ok_at = float("-inf")            # when the voice last showed life (the agent spoke, a transcript arrived): an error before it recovered
         self._voice_trouble_task: asyncio.Task | None = None
         self._vad_speech_s = 0.0                     # seconds of detected speech since the last transcript of any kind
+        # Cost per round (cost.py): what the round used, stored with every checkpoint and at the end. A cost record, never a score.
+        self.cost: CostMeter = deps.cost if deps.cost is not None else CostMeter()
         self._last_tick_at: float | None = None
         self._billing_down = False                   # the model provider refused a call for billing or a key: no further calls this round
         self._small_failures = 0                     # director / small checks failing in a row
@@ -513,6 +522,7 @@ class InterviewRun:
             self.summary = saved.get("summary") or ""
             self.addressed = AddressedState.from_dict(saved.get("addressed"))
             self.cut_ins = [dict(c) for c in (saved.get("cut_ins") or []) if isinstance(c, dict)]
+            self.cost.restore(saved.get("cost"))          # what the round used before the restart is carried on
             if self.conductor.reply_owed and self.conductor.owed_text:
                 self.unanswered = self.conductor.owed_text      # the answer owed at the crash is still owed (round-2 review h)
             ago = (saved.get("addressed") or {}).get("problem_shown_ago")
@@ -2741,6 +2751,7 @@ class InterviewRun:
                                           if self.turn_ended_at is not None and getattr(self, "_entered_ms", None) is not None else None),
                 "usage": result.usage, "provider": result.provider, "tools_hash": self._tools_hash_turn, "interrupted": result.interrupted, "error": result.error,
                 "model": result.model, "hedged": result.hedged, "fillers": result.fillers, "attempts": result.attempts,
+                **({"raced_out": result.raced_out} if result.raced_out else {}),      # requests of this turn that lost the race and were dropped (cost.py)
                 "spoke_after_tools": result.spoke_after_tools, "repaired": result.repaired,
                 # the wordings of lines.py the run picked since the last turn and that this turn's words contain: the run's own fixed lines, as opposed to
                 # the model saying the same words (the trace check exempts only the first from the opener check)
@@ -2799,7 +2810,26 @@ class InterviewRun:
         await self.d.store.save_checkpoint(self.session_id, {
             "checkpoint": cp, "history": self.history[-MAX_HISTORY * 2:], "summary": self.summary, "answers": self.answers, "answers_open": self._answers_open,
             "seq": self.seq, "cut_ins": self.cut_ins[-200:], "mirror": self.d.workspace.mirror_state(), "addressed": {**self.addressed.to_dict(), "problem_shown_ago": (self.d.clock() - self._problem_shown_at) if self._problem_shown_at is not None else None},
-            "updated_at": _iso()})
+            **self._cost_fields(), "updated_at": _iso()})
+
+    def on_voice_usage(self, usage: Any) -> None:
+        """The voice session's usage so far (agent.wire_session_events, `session_usage_updated`): speech-to-text seconds and spoken characters."""
+        try:
+            self.cost.on_voice_usage(voice_usage_of(usage))
+        except Exception as exc:  # noqa: BLE001 - a cost reading must never disturb the round
+            logger.debug("voice usage not recorded: %s", exc)
+
+    def _cost_fields(self) -> dict[str, Any]:
+        """{"cost": ...} for the run document: what the round used so far and the estimate (cost.py). Empty if it cannot be built: a cost record
+        must never keep a checkpoint or the end from being stored."""
+        try:
+            read = getattr(self.speaker, "voice_usage", None)
+            if callable(read):
+                self.cost.on_voice_usage(read())           # the latest reading, in case the last usage event was missed
+            return {"cost": self.cost.record(self.d.prices)}
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("no cost record: %s", exc)
+            return {}
 
     # ------------------------------------------------------------ events and time
 
@@ -3089,6 +3119,7 @@ class InterviewRun:
         if last is None or not self.conductor.candidate_speaking or self.conductor.away_paused():
             return
         self._vad_speech_s += max(0.0, min(now - last, 5.0))      # (a stalled loop must not count as speech)
+        self.cost.add_speech(max(0.0, min(now - last, 5.0)))      # how much of the open-microphone time was speech (cost.py)
         if self._vad_speech_s >= STT_DEAD_AFTER_S and not self._tech_ending:
             logger.error("SPEECH-TO-TEXT LOOKS DEAD: %.0f s of detected speech and no transcript; ending the round as technical", self._vad_speech_s)
             self._spawn(self._end_technical(STT_DEAD_LINE))
@@ -3503,7 +3534,7 @@ class InterviewRun:
             await self.d.store.finalize_run(self.session_id, {
                 "ended_at": _iso(), "end_reason": reason, "live_summary": summary, "summary": self.summary,
                 "checkpoint": self.conductor.checkpoint(), "seq": self.seq, "cut_ins": self.cut_ins[-200:],
-                "board_scene": base64.b64encode(board_backup[0]).decode() if board_backup else None})
+                "board_scene": base64.b64encode(board_backup[0]).decode() if board_backup else None, **self._cost_fields()})
         except Exception as exc:  # noqa: BLE001 - the session must still end in the API; the evaluation retries a run not final
             logger.error("finalizing live run %s failed: %s", self.session_id, exc)
         try:
